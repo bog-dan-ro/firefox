@@ -6,6 +6,7 @@
 #include "nsWebPEncoder.h"
 
 #include "mozilla/CheckedInt.h"
+#include "mozilla/EndianUtils.h"
 #include "mozilla/UniquePtrExtensions.h"
 #include "nsCRT.h"
 #include "nsStreamUtils.h"
@@ -140,8 +141,8 @@ nsWebPEncoder::InitFromData(const uint8_t* aData, uint32_t /*aLength*/,
 
     for (uint32_t y = 0; y < aHeight; y++) {
       for (uint32_t x = 0; x < aWidth; x++) {
-        const uint32_t& pixelIn =
-            ((const uint32_t*)(aData))[y * aStride / 4 + x];
+        const uint32_t pixelIn =
+            mozilla::LittleEndian::readUint32(aData + y * aStride + 4 * x);
         uint8_t* pixelOut = &aDest[y * aStride + x * 4];
 
         uint8_t alpha = (pixelIn & 0xff000000) >> 24;

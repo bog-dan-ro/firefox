@@ -9,6 +9,7 @@
 
 #include "ImageLogging.h"
 #include "mozilla/CheckedInt.h"
+#include "mozilla/EndianUtils.h"
 #include "mozilla/UniquePtrExtensions.h"
 #include "nsCRT.h"
 #include "nsStreamUtils.h"
@@ -930,7 +931,7 @@ void nsPNGEncoder::ConvertHostARGBRow(const uint8_t* aSrc, uint8_t* aDest,
                                       bool aUseTransparency) {
   uint32_t pixelStride = aUseTransparency ? 4 : 3;
   for (uint32_t x = 0; x < aPixelWidth; x++) {
-    const uint32_t& pixelIn = ((const uint32_t*)(aSrc))[x];
+    const uint32_t pixelIn = mozilla::LittleEndian::readUint32(aSrc + 4 * x);
     uint8_t* pixelOut = &aDest[x * pixelStride];
 
     uint8_t alpha = (pixelIn & 0xff000000) >> 24;

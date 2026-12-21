@@ -870,12 +870,18 @@ static void SwizzleChunkSwap(const uint8_t*& aSrc, uint8_t*& aDst,
   const uint8_t* end = aSrc + 4 * aLength;
   do {
     // Use an endian swap to move the bytes, i.e. BGRA -> ARGB.
-    uint32_t rgba = *reinterpret_cast<const uint32_t*>(aSrc);
+    uint32_t rgba;
+#if defined(__sparc__) && defined(__arch64__) && defined(__GNUC__) && \
+    !defined(__clang__)
+    rgba = LittleEndian::readUint32(__builtin_assume_aligned(aSrc, 4));
+#else
+    rgba = *reinterpret_cast<const uint32_t*>(aSrc);
     if constexpr (std::endian::native == std::endian::little) {
       rgba = NativeEndian::swapToBigEndian(rgba);
     } else {
       rgba = NativeEndian::swapToLittleEndian(rgba);
     }
+#endif
     if (aOpaqueAlpha) {
       rgba |= 0xFF << aDstAShift;
     }

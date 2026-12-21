@@ -2131,7 +2131,17 @@ SI void from_4444(U16 _4444, F* r, F* g, F* b, F* a) {
     *b = cast(wide & (15<< 4)) * (1.0f / (15<< 4));
     *a = cast(wide & (15<< 0)) * (1.0f / (15<< 0));
 }
+// 8888 pixels are R,G,B,A (or B,G,R,A) bytes in memory; the stages below
+// unpack them as a little-endian word.
+SI U32 le_8888(U32 v) {
+#ifdef SK_CPU_BENDIAN
+    return (v << 24) | ((v & 0xff00) << 8) | ((v >> 8) & 0xff00) | (v >> 24);
+#else
+    return v;
+#endif
+}
 SI void from_8888(U32 _8888, F* r, F* g, F* b, F* a) {
+    _8888 = le_8888(_8888);
     *r = cast((_8888      ) & 0xff) * (1/255.0f);
     *g = cast((_8888 >>  8) & 0xff) * (1/255.0f);
     *b = cast((_8888 >> 16) & 0xff) * (1/255.0f);
@@ -2721,7 +2731,7 @@ HIGHP_STAGE(luminosity, NoCtx) {
 HIGHP_STAGE(srcover_rgba_8888, const SkRasterPipelineContexts::MemoryCtx* ctx) {
     auto ptr = ptr_at_xy<uint32_t>(ctx, dx,dy);
 
-    U32 dst = load<U32>(ptr);
+    U32 dst = le_8888(load<U32>(ptr));
     dr = cast((dst      ) & 0xff);
     dg = cast((dst >>  8) & 0xff);
     db = cast((dst >> 16) & 0xff);
@@ -2740,7 +2750,7 @@ HIGHP_STAGE(srcover_rgba_8888, const SkRasterPipelineContexts::MemoryCtx* ctx) {
         | to_unorm(g, /*scale=*/1, /*bias=*/0.f, /*maxI=*/255) <<  8
         | to_unorm(b, /*scale=*/1, /*bias=*/0.f, /*maxI=*/255) << 16
         | to_unorm(a, /*scale=*/1, /*bias=*/0.f, /*maxI=*/255) << 24;
-    store(ptr, dst);
+    store(ptr, le_8888(dst));
 }
 
 SI F clamp_01_(F v) { return min(max(0.0f, v), 1.0f); }
@@ -3296,7 +3306,7 @@ HIGHP_STAGE(store_8888, const SkRasterPipelineContexts::MemoryCtx* ctx) {
            | to_unorm(g, 255) <<  8
            | to_unorm(b, 255) << 16
            | to_unorm(a, 255) << 24;
-    store(ptr, px);
+    store(ptr, le_8888(px));
 }
 
 HIGHP_STAGE(load_rg88, const SkRasterPipelineContexts::MemoryCtx* ctx) {

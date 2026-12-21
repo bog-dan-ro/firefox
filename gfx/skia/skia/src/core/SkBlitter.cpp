@@ -43,7 +43,13 @@
 using namespace skia_private;
 
 // Hacks for testing.
+// The legacy N32 blitters work on SkPMColor words with alpha in the top byte,
+// but on big endian kN32 is B,G,R,A bytes; only the raster pipeline handles that.
+#ifdef SK_CPU_BENDIAN
+bool gSkForceRasterPipelineBlitter{true};
+#else
 bool gSkForceRasterPipelineBlitter{false};
+#endif
 
 SkBlitter::~SkBlitter() {}
 

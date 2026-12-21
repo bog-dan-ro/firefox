@@ -450,6 +450,11 @@ SkBlitter* SkRasterPipelineBlitter::Create(const SkPixmap& dst,
         blitter->fDstPtr = SkRasterPipelineContexts::MemoryCtx{&blitter->fMemsetColor, 0};
         blitter->appendStore(&p);
         p.run(0,0,1,1);
+#ifdef SK_CPU_BENDIAN
+        // The pixel was stored in the first bytes of fMemsetColor, which are its
+        // high-order bytes here; the memset helpers take the low-order ones.
+        blitter->fMemsetColor >>= 64 - 8 * dst.info().bytesPerPixel();
+#endif
 
         switch (blitter->fDst.shiftPerPixel()) {
             case 0: blitter->fMemset2D = [](SkPixmap* dst, int x,int y, int w,int h, uint64_t c) {

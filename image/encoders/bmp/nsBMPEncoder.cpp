@@ -429,7 +429,7 @@ void nsBMPEncoder::ConvertHostARGBRow(const uint8_t* aSrc,
 
   if (mBMPInfoHeader.bpp == 32) {
     for (uint32_t x = 0; x < aPixelWidth; x++) {
-      const uint32_t& pixelIn = ((const uint32_t*)(aSrc))[x];
+      const uint32_t pixelIn = mozilla::LittleEndian::readUint32(aSrc + 4 * x);
       uint8_t* pixelOut = &aDest[x * bytes];
 
       pixelOut[0] = (pixelIn & 0x00ff0000) >> 16;
@@ -439,7 +439,7 @@ void nsBMPEncoder::ConvertHostARGBRow(const uint8_t* aSrc,
     }
   } else {
     for (uint32_t x = 0; x < aPixelWidth; x++) {
-      const uint32_t& pixelIn = ((const uint32_t*)(aSrc))[x];
+      const uint32_t pixelIn = mozilla::LittleEndian::readUint32(aSrc + 4 * x);
       uint8_t* pixelOut = &aDest[x * bytes];
 
       pixelOut[0] = (pixelIn & 0xff0000) >> 16;

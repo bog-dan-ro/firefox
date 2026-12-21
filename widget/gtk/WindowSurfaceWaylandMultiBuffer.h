@@ -9,6 +9,7 @@
 #include "WaylandBuffer.h"
 #include "WindowSurface.h"
 #include "mozilla/Mutex.h"
+#include "mozilla/UniquePtr.h"
 #include "mozilla/gfx/2D.h"
 #include "mozilla/gfx/Types.h"
 #include "nsTArray.h"
@@ -54,6 +55,7 @@ class WindowSurfaceWaylandMB : public WindowSurface {
   void HandlePartialUpdate(const WaylandSurfaceLock& aWaylandSurfaceLock,
                            const LayoutDeviceIntRegion& aInvalidRegion);
   void IncrementBufferAge(const WaylandSurfaceLock& aWaylandSurfaceLock);
+  bool CopyToHostOrderBuffer();
   // Return true if window size was updated.
   bool MaybeUpdateWindowSize();
 
@@ -68,6 +70,12 @@ class WindowSurfaceWaylandMB : public WindowSurface {
   RefPtr<WaylandBuffer> mInProgressBuffer;
   RefPtr<WaylandBuffer> mFrontBuffer;
   LayoutDeviceIntRegion mFrontBufferInvalidRegion;
+
+  // B.QS on big-endian hosts reads wl_shm as native ARGB words. Keep
+  // Gecko's BGRA data across frames and convert just the changed pixels.
+  UniquePtr<uint8_t[]> mDrawBuffer;
+  LayoutDeviceIntRegion mPendingDamage;
+  nsTArray<LayoutDeviceIntRegion> mRecentDamage;
 
   // buffer pool
   nsTArray<RefPtr<WaylandBuffer>> mInUseBuffers;

@@ -170,9 +170,23 @@ static void ReadCalRgbEndpoint(const char* aData, uint32_t aEndpointOffset,
 /// Sets the pixel data in aDecoded to the given values.
 /// @param aDecoded pointer to pixel to be set, will be incremented to point to
 /// the next pixel.
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+static uint32_t PackDecodedBGRAPixel(uint8_t aAlpha, uint8_t aRed,
+                                     uint8_t aGreen, uint8_t aBlue) {
+  return NativeEndian::swapFromLittleEndian((uint32_t(aAlpha) << 24) |
+                                            (uint32_t(aRed) << 16) |
+                                            (uint32_t(aGreen) << 8) |
+                                            uint32_t(aBlue));
+}
+#endif
+
 static void SetPixel(uint32_t*& aDecoded, uint8_t aRed, uint8_t aGreen,
                      uint8_t aBlue, uint8_t aAlpha = 0xFF) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  *aDecoded++ = PackDecodedBGRAPixel(aAlpha, aRed, aGreen, aBlue);
+#else
   *aDecoded++ = gfxPackedPixelNoPreMultiply(aAlpha, aRed, aGreen, aBlue);
+#endif
 }
 
 static void SetPixel(uint32_t*& aDecoded, uint8_t idx,

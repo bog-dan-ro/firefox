@@ -16,6 +16,7 @@
 #  include <xcb/shm.h>
 
 #  include "Units.h"
+#  include "mozilla/UniquePtr.h"
 #  include "mozilla/gfx/2D.h"
 #  include "nsIWidget.h"
 
@@ -67,6 +68,12 @@ class nsShmImage {
   xcb_shm_seg_t mShmSeg;
   int mShmId;
   uint8_t* mShmAddr;
+
+  // An MSBFirst server reads 32-bit pixels as A/X,R,G,B bytes. Then we draw
+  // into mDrawBuffer in mFormat and swizzle the dirty rects into the segment,
+  // in mPutFormat, on Put().
+  mozilla::UniquePtr<uint8_t[]> mDrawBuffer;
+  mozilla::gfx::SurfaceFormat mPutFormat;
 };
 
 #endif  // MOZ_HAVE_SHMIMAGE

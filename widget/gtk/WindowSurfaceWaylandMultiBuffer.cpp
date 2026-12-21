@@ -10,13 +10,17 @@
 #include <prenv.h>
 #include <sys/mman.h>
 
+#include <bit>
+
 #include "GtkCompositorWidget.h"
 #include "MozContainer.h"
 #include "gfx2DGlue.h"
 #include "gfxPlatform.h"
 #include "mozilla/StaticPrefs_widget.h"
+#include "mozilla/UniquePtrExtensions.h"
 #include "mozilla/WidgetUtils.h"
 #include "mozilla/gfx/DataSurfaceHelpers.h"
+#include "mozilla/gfx/Swizzle.h"
 #include "mozilla/gfx/Tools.h"
 
 #undef LOGWAYLAND
@@ -201,6 +205,9 @@ already_AddRefed<DrawTarget> WindowSurfaceWaylandMB::Lock(
       mFrontBuffer = nullptr;
     }
     mAvailableBuffers.Clear();
+    mDrawBuffer.reset();
+    mPendingDamage.SetEmpty();
+    mRecentDamage.Clear();
   }
 
   if (!mInProgressBuffer) {
@@ -212,7 +219,9 @@ already_AddRefed<DrawTarget> WindowSurfaceWaylandMB::Lock(
         return nullptr;
       }
       if (mFrontBuffer) {
-        HandlePartialUpdate(lock, aInvalidRegion);
+        if (!mDrawBuffer) {
+          HandlePartialUpdate(lock, aInvalidRegion);
+        }
         ReturnBufferToPool(lock, mFrontBuffer);
       }
     }
@@ -220,6 +229,27 @@ already_AddRefed<DrawTarget> WindowSurfaceWaylandMB::Lock(
     mFrontBufferInvalidRegion.SetEmpty();
   }
 
+  if constexpr (std::endian::native == std::endian::big) {
+    static const bool useHostOrder = [] {
+      const char* order = PR_GetEnv("MOZ_WAYLAND_SHM_HOST_ORDER");
+      return order && !strcmp(order, "1");
+    }();
+    if (useHostOrder) {
+      const int32_t stride = mInProgressBuffer->GetStride();
+      if (!mDrawBuffer) {
+        mDrawBuffer =
+            MakeUniqueFallible<uint8_t[]>(size_t(stride) * mWindowSize.height);
+        if (!mDrawBuffer) {
+          return nullptr;
+        }
+        mPendingDamage =
+            LayoutDeviceIntRect(LayoutDeviceIntPoint(), mWindowSize);
+      }
+      return gfxPlatform::CreateDrawTargetForData(
+          mDrawBuffer.get(), mWindowSize.ToUnknownSize(), stride,
+          mInProgressBuffer->GetSurfaceFormat());
+    }
+  }
   RefPtr<DrawTarget> dt = mInProgressBuffer->Lock();
   return dt.forget();
 }
@@ -254,6 +284,43 @@ void WindowSurfaceWaylandMB::HandlePartialUpdate(
   }
 }
 
+bool WindowSurfaceWaylandMB::CopyToHostOrderBuffer() {
+  auto* dest = static_cast<uint8_t*>(mInProgressBuffer->GetImageData());
+  if (!dest) {
+    return false;
+  }
+
+  // The draw buffer holds the current frame. The wl_buffer can be several
+  // commits behind. Only damage since its last use needs to be converted.
+  const LayoutDeviceIntRect bounds(LayoutDeviceIntPoint(), mWindowSize);
+  const size_t age = mInProgressBuffer->GetBufferAge();
+  LayoutDeviceIntRegion copy;
+  if (!age || age > mRecentDamage.Length() + 1) {
+    copy = bounds;
+  } else {
+    copy = mPendingDamage;
+    for (size_t i = 1; i < age; i++) {
+      copy.OrWith(mRecentDamage[i - 1]);
+    }
+    copy.AndWith(bounds);
+  }
+
+  const int32_t stride = mInProgressBuffer->GetStride();
+  LOGWAYLAND("WindowSurfaceWaylandMB::CopyToHostOrderBuffer age %zu area %llu",
+             age, static_cast<unsigned long long>(copy.Area()));
+  for (auto iter = copy.RectIter(); !iter.Done(); iter.Next()) {
+    const auto& rect = iter.Get();
+    const size_t offset = size_t(rect.y) * stride + rect.x * 4;
+    if (!gfx::SwizzleData(mDrawBuffer.get() + offset, stride,
+                          mInProgressBuffer->GetSurfaceFormat(), dest + offset,
+                          stride, gfx::SurfaceFormat::A8R8G8B8,
+                          rect.Size().ToUnknownSize())) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void WindowSurfaceWaylandMB::Commit(
     const LayoutDeviceIntRegion& aInvalidRegion) {
   WaylandSurfaceLock lock(mWaylandSurface);
@@ -272,21 +339,37 @@ void WindowSurfaceWaylandMB::Commit(
       invalidRect.height, mWindowSize.width, mWindowSize.height);
 #endif
 
+  if (mDrawBuffer) {
+    mPendingDamage.OrWith(aInvalidRegion);
+  }
   if (!mInProgressBuffer || !mWaylandSurface->IsMapped()) {
     // invisible window
     return;
   }
 
+  if (mDrawBuffer && !CopyToHostOrderBuffer()) {
+    return;
+  }
+
   auto waylandSurface = aWaylandSurfaceLock.GetSurface();
+  const auto& damage = mDrawBuffer ? mPendingDamage : aInvalidRegion;
   waylandSurface->InvalidateRegionLocked(aWaylandSurfaceLock,
-                                         aInvalidRegion.ToUnknownRegion());
+                                         damage.ToUnknownRegion());
   waylandSurface->AttachLocked(aWaylandSurfaceLock, mInProgressBuffer);
   waylandSurface->CommitLocked(aWaylandSurfaceLock, /* force commit */ true,
                                /* force flush */ true);
 
   mInProgressBuffer->ResetBufferAge();
   mFrontBuffer = mInProgressBuffer;
-  mFrontBufferInvalidRegion = aInvalidRegion;
+  if (mDrawBuffer) {
+    if (mRecentDamage.Length() == BACK_BUFFER_NUM) {
+      mRecentDamage.RemoveLastElement();
+    }
+    mRecentDamage.InsertElementAt(0, std::move(mPendingDamage));
+    mPendingDamage.SetEmpty();
+  } else {
+    mFrontBufferInvalidRegion = aInvalidRegion;
+  }
   mInProgressBuffer = nullptr;
 
   EnforcePoolSizeLimit(aWaylandSurfaceLock);

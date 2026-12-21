@@ -16,6 +16,8 @@
 #  include "gfxPlatform.h"
 #  include "mozilla/PodOperations.h"
 #  include "mozilla/X11Util.h"
+#  include "mozilla/UniquePtrExtensions.h"
+#  include "mozilla/gfx/Swizzle.h"
 #  include "mozilla/ipc/SharedMemoryMapping.h"
 #  include "nsPrintfCString.h"
 #  include "nsTArray.h"
@@ -42,7 +44,8 @@ nsShmImage::nsShmImage(Display* aDisplay, Drawable aWindow, Visual* aVisual,
       mRequestPending(false),
       mShmSeg(XCB_NONE),
       mShmId(-1),
-      mShmAddr(nullptr) {
+      mShmAddr(nullptr),
+      mPutFormat(mozilla::gfx::SurfaceFormat::UNKNOWN) {
   mozilla::PodZero(&mSyncRequest);
 }
 
@@ -168,6 +171,12 @@ bool nsShmImage::CreateImage(const IntSize& aSize) {
     return false;
   }
 
+  mPutFormat = SurfaceFormat::UNKNOWN;
+  if (ImageByteOrder(mDisplay) == MSBFirst && BytesPerPixel(mFormat) == 4) {
+    mPutFormat =
+        mDepth == 32 ? SurfaceFormat::A8R8G8B8 : SurfaceFormat::X8R8G8B8;
+  }
+
   // Round up stride to the display's scanline pad (in bits) as XShm expects.
   int scanlinePad = _XGetScanlinePad(mDisplay, mDepth);
   int bitsPerPixel = _XGetBitsPerPixel(mDisplay, mDepth);
@@ -175,6 +184,15 @@ bool nsShmImage::CreateImage(const IntSize& aSize) {
       ((bitsPerPixel * aSize.width + scanlinePad - 1) / scanlinePad) *
       scanlinePad;
   mStride = bitsPerLine / 8;
+
+  if (mPutFormat != SurfaceFormat::UNKNOWN) {
+    mDrawBuffer =
+        mozilla::MakeUniqueFallible<uint8_t[]>(size_t(mStride) * aSize.height);
+    if (!mDrawBuffer) {
+      DestroyImage();
+      return false;
+    }
+  }
 
   if (!CreateShmSegment()) {
     DestroyImage();
@@ -225,6 +243,7 @@ void nsShmImage::DestroyImage() {
     mShmSeg = XCB_NONE;
   }
   DestroyShmSegment();
+  mDrawBuffer = nullptr;
   // Avoid leaking any pending reply.  No real need to wait but CentOS 6 build
   // machines don't have xcb_discard_reply().
   WaitIfPendingReply();
@@ -261,9 +280,9 @@ already_AddRefed<DrawTarget> nsShmImage::CreateDrawTarget(
     }
   }
 
+  uint8_t* base = mDrawBuffer ? mDrawBuffer.get() : mShmAddr;
   return gfxPlatform::CreateDrawTargetForData(
-      reinterpret_cast<unsigned char*>(mShmAddr) + bounds.y * mStride +
-          bounds.x * BytesPerPixel(mFormat),
+      base + bounds.y * mStride + bounds.x * BytesPerPixel(mFormat),
       bounds.Size(), mStride, mFormat);
 }
 
@@ -271,8 +290,20 @@ void nsShmImage::Put(const mozilla::LayoutDeviceIntRegion& aRegion) {
   AutoTArray<xcb_rectangle_t, 32> xrects;
   xrects.SetCapacity(aRegion.GetNumRects());
 
+  if (mDrawBuffer) {
+    WaitIfPendingReply();
+  }
   for (auto iter = aRegion.RectIter(); !iter.Done(); iter.Next()) {
     const mozilla::LayoutDeviceIntRect& r = iter.Get();
+    if (mDrawBuffer) {
+      IntRect rect =
+          r.ToUnknownRect().Intersect(IntRect(IntPoint(0, 0), mSize));
+      if (!rect.IsEmpty()) {
+        size_t offset = size_t(rect.y) * mStride + rect.x * 4;
+        SwizzleData(mDrawBuffer.get() + offset, mStride, mFormat,
+                    mShmAddr + offset, mStride, mPutFormat, rect.Size());
+      }
+    }
     xcb_rectangle_t xrect = {(short)r.x, (short)r.y, (unsigned short)r.width,
                              (unsigned short)r.height};
     xrects.AppendElement(xrect);
