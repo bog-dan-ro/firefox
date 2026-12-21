@@ -89,7 +89,7 @@ void JitRuntime::generateBaselineInterpreterEntryTrampoline(
   // Compute in |nargs| the number of Values the caller pushed above ThisV. The
   // loop below then copies ThisV and these Values.
   Label resuming, argsCounted, argsPushed;
-  masm.branchTest32(Assembler::NonZero, descriptorAddr,
+  masm.branchTestPtr(Assembler::NonZero, descriptorAddr,
                     Imm32(FrameDescriptor::IsResumingGenerator), &resuming);
 
   Label notFunction;
@@ -194,7 +194,7 @@ void JitRuntime::generateBaselineInterpreterEntryTrampoline(
   // resuming a generator we have to propagate the IsResumingGenerator bit so
   // that the callee's prologue dispatches to the resume point.
   Label descriptorPushed, notResuming;
-  masm.branchTest32(Assembler::Zero, descriptorAddr,
+  masm.branchTestPtr(Assembler::Zero, descriptorAddr,
                     Imm32(FrameDescriptor::IsResumingGenerator), &notResuming);
   masm.push(FrameDescriptor(FrameType::BaselineInterpreterEntry, /* argc = */ 0,
                             /* hasInlinedICScript = */ false,
@@ -251,6 +251,11 @@ void JitRuntime::generateInterpreterEntryTrampoline(MacroAssembler& masm) {
   Register arg0 = IntArgReg0;
   Register arg1 = IntArgReg1;
   Register scratch = r19;
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.enterJitWindow();
+  Register arg0 = i0;
+  Register arg1 = i1;
+  Register scratch = l0;
 #elif defined(JS_CODEGEN_X86)
   masm.push(FramePointer);
   masm.moveStackPtrTo(FramePointer);
@@ -301,6 +306,8 @@ void JitRuntime::generateInterpreterEntryTrampoline(MacroAssembler& masm) {
 
   // Reset stack pointer.
   masm.SetStackPointer64(PseudoStackPointer64);
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.leaveWindow(ReturnReg);
 #else
   masm.moveToStackPtr(FramePointer);
   masm.pop(FramePointer);

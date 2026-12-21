@@ -103,25 +103,21 @@ MoveResolver::PendingMove* MoveResolver::findCycledMove(
   return nullptr;
 }
 
-#ifdef JS_CODEGEN_ARM
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_SPARC64)
 static inline bool MoveIsDouble(const MoveOperand& move) {
   if (!move.isFloatReg()) {
     return false;
   }
   return move.floatReg().isDouble();
 }
-#endif
 
-#ifdef JS_CODEGEN_ARM
 static inline bool MoveIsSingle(const MoveOperand& move) {
   if (!move.isFloatReg()) {
     return false;
   }
   return move.floatReg().isSingle();
 }
-#endif
 
-#ifdef JS_CODEGEN_ARM
 bool MoveResolver::isDoubleAliasedAsSingle(const MoveOperand& move) {
   if (!MoveIsDouble(move)) {
     return false;
@@ -138,9 +134,7 @@ bool MoveResolver::isDoubleAliasedAsSingle(const MoveOperand& move) {
   }
   return false;
 }
-#endif
 
-#ifdef JS_CODEGEN_ARM
 static MoveOperand SplitIntoLowerHalf(const MoveOperand& move) {
   if (MoveIsDouble(move)) {
     FloatRegister lowerSingle = move.floatReg().asSingle();
@@ -150,14 +144,12 @@ static MoveOperand SplitIntoLowerHalf(const MoveOperand& move) {
   MOZ_ASSERT(move.isMemoryOrEffectiveAddress());
   return move;
 }
-#endif
 
-#ifdef JS_CODEGEN_ARM
 static MoveOperand SplitIntoUpperHalf(const MoveOperand& move) {
   if (MoveIsDouble(move)) {
     FloatRegister lowerSingle = move.floatReg().asSingle();
     FloatRegister upperSingle =
-        VFPRegister(lowerSingle.code() + 1, VFPRegister::Single);
+        FloatRegister::FromCode(lowerSingle.code() + 1);
     return MoveOperand(upperSingle);
   }
 
@@ -174,17 +166,11 @@ bool MoveResolver::resolve() {
   // Upon return from this function, the pending_ list must be cleared.
   auto clearPending = mozilla::MakeScopeExit([this]() { pending_.clear(); });
 
-#ifdef JS_CODEGEN_ARM
-  // Some of ARM's double registers alias two of its single registers,
-  // but the algorithm below assumes that every register can participate
-  // in at most one cycle. To satisfy the algorithm, any double registers
-  // that may conflict are split into their single-register halves.
-  //
-  // This logic is only applicable because ARM only uses registers d0-d15,
-  // all of which alias s0-s31. Double registers d16-d31 are unused.
-  // Therefore there is never a double move that cannot be split.
-  // If this changes in the future, the algorithm will have to be fixed.
-
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_SPARC64)
+  // Each allocated double overlaps a pair of consecutive single registers.
+  // Split conflicting doubles so each register participates in at most one
+  // cycle. The first register of a pair maps to the first word in memory
+  // on both targets, even though their byte orders differ.
   bool splitDoubles = false;
   for (auto iter = pending_.begin(); iter != pending_.end(); ++iter) {
     PendingMove* pm = *iter;

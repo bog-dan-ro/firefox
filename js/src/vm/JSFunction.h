@@ -9,6 +9,7 @@
  * JS function definitions.
  */
 
+#include <bit>
 #include <string_view>
 
 #include "jstypes.h"
@@ -449,6 +450,12 @@ class JSFunction : public js::NativeObject {
  public:
   static constexpr size_t offsetOfFlagsAndArgCount() {
     return getFixedSlotOffset(FlagsAndArgCountSlot);
+  }
+  // The slot is a PrivateUint32Value. Word-sized copies include the tag,
+  // while flag and argument-count loads need just the low 32 bits.
+  static constexpr size_t offsetOfFlagsAndArgCountPayload() {
+    return offsetOfFlagsAndArgCount() +
+           (std::endian::native == std::endian::big ? 4 : 0);
   }
   static size_t offsetOfEnvironment() { return offsetOfNativeOrEnv(); }
   static size_t offsetOfAtom() { return getFixedSlotOffset(AtomSlot); }

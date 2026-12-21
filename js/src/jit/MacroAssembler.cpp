@@ -924,16 +924,18 @@ void MacroAssembler::fillSlotsWithUninitialized(Address base, Register temp,
 void MacroAssembler::storeElementsHeader(const Address& header, uint32_t flags,
                                          uint32_t initializedLength,
                                          uint32_t capacity, uint32_t length) {
-  // The four uint32_t fields are stored as two 64-bit words. All JIT targets
-  // are little-endian, so the first field of each pair is the low word.
+  // Pack each pair in memory order for the target.
   static_assert(ObjectElements::offsetOfInitializedLength() ==
                 ObjectElements::offsetOfFlags() + 4);
   static_assert(ObjectElements::offsetOfCapacity() ==
                 ObjectElements::offsetOfFlags() + 8);
   static_assert(ObjectElements::offsetOfLength() ==
                 ObjectElements::offsetOfFlags() + 12);
-  auto pair = [](uint32_t low, uint32_t high) {
-    return Imm64(uint64_t(high) << 32 | low);
+  auto pair = [](uint32_t first, uint32_t second) {
+    if constexpr (std::endian::native == std::endian::big) {
+      return Imm64(uint64_t(first) << 32 | second);
+    }
+    return Imm64(uint64_t(second) << 32 | first);
   };
   store64(pair(flags, initializedLength), header);
   store64(pair(capacity, length), Address(header.base, header.offset + 8));
@@ -1270,6 +1272,12 @@ void MacroAssembler::branchIfNotStringCharsEquals(Register stringChars,
 
   size_t pos = 0;
   for (size_t stride : {8, 4, 2, 1}) {
+#ifdef JS_CODEGEN_SPARC64
+    // A dependent string can start at any character boundary.
+    if (stride > encodingSize) {
+      continue;
+    }
+#endif
     while (byteLength >= stride) {
       Address addr(stringChars, pos * encodingSize);
       switch (stride) {
@@ -1380,9 +1388,15 @@ void MacroAssembler::compareStringChars(JSOp op, Register stringChars,
 
   size_t byteLength = StringCharsByteLength(str);
 
-  // Prefer a single compare-and-set instruction if possible.
-  if (byteLength == 1 || byteLength == 2 || byteLength == 4 ||
-      byteLength == 8) {
+  // A suffix or dependent string can start at any character boundary.
+#ifdef JS_CODEGEN_SPARC64
+  bool singleCompare = byteLength == 1 ||
+                       (byteLength == 2 && !str->hasLatin1Chars());
+#else
+  bool singleCompare = byteLength == 1 || byteLength == 2 || byteLength == 4 ||
+                       byteLength == 8;
+#endif
+  if (singleCompare) {
     auto cond = JSOpToCondition(op, /* isSigned = */ false);
 
     Address addr(stringChars, 0);
@@ -2792,7 +2806,7 @@ void MacroAssembler::isCallableOrConstructor(bool isCallable, Register obj,
     static_assert(std::has_single_bit(uint32_t(FunctionFlags::CONSTRUCTOR)),
                   "FunctionFlags::CONSTRUCTOR has only one bit set");
 
-    load32(Address(obj, JSFunction::offsetOfFlagsAndArgCount()), output);
+    load32(Address(obj, JSFunction::offsetOfFlagsAndArgCountPayload()), output);
     rshift32(Imm32(mozilla::FloorLog2(uint32_t(FunctionFlags::CONSTRUCTOR))),
              output);
     and32(Imm32(1), output);
@@ -6029,7 +6043,7 @@ void MacroAssembler::loadRegExpLastIndex(Register regexp, Register string,
 
   Label notGlobalOrSticky, loadedLastIndex;
 
-  branchTest32(Assembler::Zero, flagsSlot,
+  branchTestPtr(Assembler::Zero, flagsSlot,
                Imm32(JS::RegExpFlag::Global | JS::RegExpFlag::Sticky),
                &notGlobalOrSticky);
   {
@@ -6196,7 +6210,7 @@ void MacroAssembler::loadFunctionName(Register func, Register output,
   MOZ_ASSERT(func != output);
 
   // Get the JSFunction flags.
-  load32(Address(func, JSFunction::offsetOfFlagsAndArgCount()), output);
+  load32(Address(func, JSFunction::offsetOfFlagsAndArgCountPayload()), output);
 
   // If the name was previously resolved, the name property may be shadowed.
   // If the function is an accessor with lazy name, AtomSlot contains the
@@ -6333,7 +6347,7 @@ void MacroAssembler::branchTestObjShapeListSetOffset(
 
   // The shapeElements register points to the matched shape (if found).
   // The corresponding offset is saved in the array as the next value.
-  load32(Address(shapeElements, sizeof(Value)), offset);
+  unboxInt32(Address(shapeElements, sizeof(Value)), offset);
 }
 
 void MacroAssembler::branchTestObjCompartment(Condition cond, Register obj,
@@ -6437,7 +6451,7 @@ uint8_t MacroAssembler::getByteAtOffset(size_t offset) const {
   Instruction* ii = const_cast<MacroAssembler&>(*this).editSrc(
       BufferOffset(offset & ~size_t(3)));
   return ((uint8_t*)ii)[offset & 3];
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   // ii points at the first byte of the instruction
   Instruction* ii = const_cast<MacroAssembler&>(*this).getInstructionAt(
       BufferOffset(offset & ~size_t(3)));
@@ -6565,7 +6579,7 @@ static void MoveDataBlock(MacroAssembler& masm, Register base, int32_t from,
   static constexpr Register scratch = ABINonArgReg0;
   masm.push(scratch);
 #elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   UseScratchRegisterScope temps(masm);
   Register scratch = temps.Acquire();
 #elif !defined(JS_CODEGEN_NONE)
@@ -8805,7 +8819,7 @@ void MacroAssembler::debugAssertCanonicalInt32(Register r) {
     crash();
     bind(&ok);
 #    elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-        defined(JS_CODEGEN_RISCV64)
+        defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
     Label ok;
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
@@ -10165,7 +10179,7 @@ void MacroAssembler::iteratorMore(Register obj, ValueOperand output,
   loadPtr(propAddr, temp);
 
   // Increase the cursor.
-  addPtr(Imm32(1), cursorAddr);
+  add32(Imm32(1), cursorAddr);
 
   // Check if the property has been deleted while iterating. Skip it if so.
   branchTestPtr(Assembler::NonZero, temp,
@@ -10238,7 +10252,7 @@ void MacroAssembler::iteratorClose(Register obj, Register temp1, Register temp2,
       Address(temp1, NativeIterator::offsetOfFirstProperty()), temp2);
 
   bind(&clearDeletedLoopStart);
-  and32(Imm32(~uint32_t(IteratorProperty::DeletedBit)), Address(temp2, 0));
+  andPtr(Imm32(~int32_t(IteratorProperty::DeletedBit)), Address(temp2, 0));
   addPtr(Imm32(sizeof(IteratorProperty)), temp2);
   branchPtr(Assembler::Below, temp2, temp3, &clearDeletedLoopStart);
 
@@ -10610,14 +10624,12 @@ void MacroAssembler::prepareHashBigInt(Register bigInt, Register result,
 
   {
     // Compute |AddToHash(AddToHash(hash, data), sizeof(Digit))|.
-#if defined(JS_CODEGEN_MIPS64)
-    // Hash the lower 32-bits.
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_SPARC64)
+    // HashBytes walks 32-bit words in native memory order.
     addU32ToHash(Address(temp2, 0));
-
-    // Hash the upper 32-bits.
     addU32ToHash(Address(temp2, sizeof(int32_t)));
 #elif JS_PUNBOX64
-    // Use a single 64-bit load on non-MIPS64 platforms.
+    // Use a single 64-bit load on little-endian platforms.
     loadPtr(Address(temp2, 0), temp3);
 
     // Hash the lower 32-bits.

@@ -2261,6 +2261,38 @@ SummarizeResult SummarizeTrapInstruction(const InstructionBytes& insn) {
   return SummarizeResult();
 }
 
+#elif defined(JS_CODEGEN_SPARC64)
+
+static SummarizeResult SummarizeTrapInstruction(const InstructionBytes& insn) {
+  MOZ_ASSERT(insn.isU32aligned());
+  uint32_t word = 0;
+  for (size_t i = 0; i < 4; i++) {
+    word = (word << 8) | insn.get(i);
+  }
+  if (word == 0) {
+    return SummarizeResult(TrapMachineInsn::OfficialUD, 4);
+  }
+  if (word >> 30 != 3) {
+    return SummarizeResult();
+  }
+  unsigned op = (word >> 19) & 63;
+  if (op == 0x3c || op == 0x3e) {
+    return SummarizeResult(TrapMachineInsn::Atomic, 4);
+  }
+  // Alternate address space loads and stores have bit 4 set in op3.
+  switch (op & ~0x10) {
+    case 0x01: case 0x09: return SummarizeResult(TrapMachineInsn::Load8, 4);
+    case 0x02: case 0x0a: return SummarizeResult(TrapMachineInsn::Load16, 4);
+    case 0x00: case 0x08: case 0x20: return SummarizeResult(TrapMachineInsn::Load32, 4);
+    case 0x0b: case 0x23: return SummarizeResult(TrapMachineInsn::Load64, 4);
+    case 0x05: return SummarizeResult(TrapMachineInsn::Store8, 4);
+    case 0x06: return SummarizeResult(TrapMachineInsn::Store16, 4);
+    case 0x04: case 0x24: return SummarizeResult(TrapMachineInsn::Store32, 4);
+    case 0x0e: case 0x27: return SummarizeResult(TrapMachineInsn::Store64, 4);
+    default: return SummarizeResult();
+  }
+}
+
 // ================================================================== none ====
 
 #elif defined(JS_CODEGEN_NONE)

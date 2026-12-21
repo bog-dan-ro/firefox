@@ -23,6 +23,8 @@
 #  include "jit/loong64/Lowering-loong64.h"
 #elif defined(JS_CODEGEN_RISCV64)
 #  include "jit/riscv64/Lowering-riscv64.h"
+#elif defined(JS_CODEGEN_SPARC64)
+#  include "jit/sparc64/Lowering-sparc64.h"
 #elif defined(JS_CODEGEN_NONE)
 #  include "jit/none/Lowering-none.h"
 #else

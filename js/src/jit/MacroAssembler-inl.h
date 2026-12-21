@@ -41,6 +41,8 @@
 #  include "jit/loong64/MacroAssembler-loong64-inl.h"
 #elif defined(JS_CODEGEN_RISCV64)
 #  include "jit/riscv64/MacroAssembler-riscv64-inl.h"
+#elif defined(JS_CODEGEN_SPARC64)
+#  include "jit/sparc64/MacroAssembler-sparc64-inl.h"
 #elif !defined(JS_CODEGEN_NONE)
 #  error "Unknown architecture!"
 #endif
@@ -394,7 +396,7 @@ void MacroAssembler::PushFrameDescriptorForJitCall(FrameType type,
 
 void MacroAssembler::branchIfNotActivationEntryFrame(Register scratch,
                                                      Label* notEntryFrame) {
-  load32(Address(FramePointer, CommonFrameLayout::offsetOfDescriptor()),
+  loadPtr(Address(FramePointer, CommonFrameLayout::offsetOfDescriptor()),
          scratch);
   and32(Imm32(FrameDescriptor::TypeMask), scratch);
   if (JitOptions.emitInterpreterEntryTrampoline) {
@@ -408,7 +410,7 @@ void MacroAssembler::branchIfNotActivationEntryFrame(Register scratch,
              notEntryFrame);
     loadPtr(Address(FramePointer, CommonFrameLayout::offsetOfCallerFramePtr()),
             scratch);
-    load32(Address(scratch, CommonFrameLayout::offsetOfDescriptor()), scratch);
+    loadPtr(Address(scratch, CommonFrameLayout::offsetOfDescriptor()), scratch);
     and32(Imm32(FrameDescriptor::TypeMask), scratch);
     branch32(Assembler::NotEqual, scratch,
              Imm32(uint32_t(FrameType::CppToJSJit)), notEntryFrame);
@@ -629,7 +631,7 @@ void MacroAssembler::branchIfBigIntIsNonZero(Register bigInt, Label* label) {
 
 void MacroAssembler::branchTestFunctionFlags(Register fun, uint32_t flags,
                                              Condition cond, Label* label) {
-  Address address(fun, JSFunction::offsetOfFlagsAndArgCount());
+  Address address(fun, JSFunction::offsetOfFlagsAndArgCountPayload());
   branchTest32(cond, address, Imm32(flags), label);
 }
 
@@ -645,7 +647,7 @@ void MacroAssembler::branchIfNotFunctionIsNonBuiltinCtor(Register fun,
   constexpr int32_t expected =
       FunctionFlags::BASESCRIPT | FunctionFlags::CONSTRUCTOR;
 
-  load32(Address(fun, JSFunction::offsetOfFlagsAndArgCount()), scratch);
+  load32(Address(fun, JSFunction::offsetOfFlagsAndArgCountPayload()), scratch);
   and32(Imm32(mask), scratch);
   branch32(Assembler::NotEqual, scratch, Imm32(expected), label);
 }
@@ -695,7 +697,7 @@ void MacroAssembler::loadJitScript(Register script, Register dest) {
 }
 
 void MacroAssembler::loadFunctionArgCount(Register func, Register output) {
-  load32(Address(func, JSFunction::offsetOfFlagsAndArgCount()), output);
+  load32(Address(func, JSFunction::offsetOfFlagsAndArgCountPayload()), output);
   rshift32(Imm32(JSFunction::ArgCountShift), output);
 }
 
@@ -729,7 +731,7 @@ void MacroAssembler::branchFunctionKind(Condition cond,
                                         FunctionFlags::FunctionKind kind,
                                         Register fun, Register scratch,
                                         Label* label) {
-  Address address(fun, JSFunction::offsetOfFlagsAndArgCount());
+  Address address(fun, JSFunction::offsetOfFlagsAndArgCountPayload());
   load32(address, scratch);
   and32(Imm32(FunctionFlags::FUNCTION_KIND_MASK), scratch);
   branch32(cond, scratch, Imm32(kind), label);
@@ -978,7 +980,9 @@ void MacroAssembler::branchDoubleNotInInt64Range(Address src, Register temp,
   uint32_t TOO_BIG_EXPONENT = (FloatingPoint<double>::kExponentBias + 63)
                               << EXPONENT_SHIFT;
 
-  load32(Address(src.base, src.offset + sizeof(int32_t)), temp);
+  load32(Address(src.base, src.offset +
+                    (std::endian::native == std::endian::big ? 0 : sizeof(int32_t))),
+         temp);
   and32(Imm32(EXPONENT_MASK), temp);
   branch32(Assembler::GreaterThanOrEqual, temp, Imm32(TOO_BIG_EXPONENT), fail);
 }
@@ -995,7 +999,9 @@ void MacroAssembler::branchDoubleNotInUInt64Range(Address src, Register temp,
   uint32_t TOO_BIG_EXPONENT = (FloatingPoint<double>::kExponentBias + 64)
                               << EXPONENT_SHIFT;
 
-  load32(Address(src.base, src.offset + sizeof(int32_t)), temp);
+  load32(Address(src.base, src.offset +
+                    (std::endian::native == std::endian::big ? 0 : sizeof(int32_t))),
+         temp);
   and32(Imm32(EXPONENT_MASK), temp);
   branch32(Assembler::AboveOrEqual, temp, Imm32(TOO_BIG_EXPONENT), fail);
 }
@@ -1093,7 +1099,14 @@ void MacroAssembler::canonicalizeValueZero(ValueOperand value,
 
 template <class T>
 void MacroAssembler::boxDouble(FloatRegister src, const T& dest) {
+#ifdef JS_CODEGEN_SPARC64
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  boxDouble(src, ValueOperand(scratch), InvalidFloatReg);
+  storePtr(scratch, dest);
+#else
   storeDouble(src, dest);
+#endif
 }
 
 template <typename T>

@@ -719,6 +719,13 @@ static const unsigned PushedFP = 12;
 static const unsigned SetFP = 16;
 static const unsigned PoppedFP = 4;
 static const unsigned PoppedFPJitEntry = 8;
+#elif defined(JS_CODEGEN_SPARC64)
+// A logical stack adjustment also realigns the hardware stack pointer.
+static const unsigned PushedRetAddr = 16;
+static const unsigned PushedFP = 20;
+static const unsigned SetFP = 24;
+static const unsigned PoppedFP = 12;
+static const unsigned PoppedFPJitEntry = 16;
 #elif defined(JS_CODEGEN_NONE)
 // Synthetic values to satisfy asserts and avoid compiler warnings.
 static const unsigned PushedRetAddr = 0;
@@ -862,8 +869,12 @@ static void GenerateCommonPrologue(MacroAssembler& masm, uint32_t* entry) {
 
   masm.moveStackPtrTo(FramePointer);
   MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - *entry);
-#  elif defined(JS_CODEGEN_RISCV64)
+#  elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
+#    ifdef JS_CODEGEN_RISCV64
   AutoForbidPoolsAndNops afp(&masm, 4);
+#    else
+  constexpr Register ra = LinkRegister;
+#    endif
 
   *entry = masm.currentOffset();
 
@@ -957,6 +968,13 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
   *ret = masm.currentOffset();
   masm.as_jirl(zero, ra, BOffImm16(0));
 
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()), LinkRegister);
+  masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
+  poppedFP = masm.currentOffset();
+  masm.addToStackPtr(Imm32(sizeof(Frame)));
+  *ret = masm.currentOffset();
+  masm.jr(LinkRegister);
 #elif defined(JS_CODEGEN_RISCV64)
   {
     // Actually emits less instructions (maybe 4?), but reserving 8 instructions
@@ -2076,7 +2094,7 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
         fixedFP = fp;
         AssertMatchesCallSite(fixedPC, fixedFP);
       } else
-#elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_SPARC64)
       if (offsetFromEntry < SetFP || codeRange->isThunk()) {
         // On ARM64 we rely on register state instead of state saved on
         // stack until the wasm::Frame is completely built.

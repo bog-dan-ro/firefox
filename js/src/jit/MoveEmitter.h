@@ -17,6 +17,8 @@
 #  include "jit/loong64/MoveEmitter-loong64.h"
 #elif defined(JS_CODEGEN_RISCV64)
 #  include "jit/riscv64/MoveEmitter-riscv64.h"
+#elif defined(JS_CODEGEN_SPARC64)
+#  include "jit/sparc64/MoveEmitter-sparc64.h"
 #elif defined(JS_CODEGEN_NONE)
 #  include "jit/none/MoveEmitter-none.h"
 #else

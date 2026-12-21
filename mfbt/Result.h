@@ -279,14 +279,16 @@ class ResultImplementation<V, E, PackingStrategy::LowBitTagIsError> {
       (void)aValue;
     }
   }
-  explicit constexpr ResultImplementation(E aErrorValue) : mBits(1) {
+  explicit constexpr ResultImplementation(E aErrorValue) : mBits(0) {
     if constexpr (!std::is_empty_v<E>) {
       std::memcpy(&mBits, &aErrorValue, sizeof(E));
       MOZ_ASSERT((mBits & 1) == 0);
-      mBits |= 1;
     } else {
       (void)aErrorValue;
     }
+    // A small error occupies the high bytes on big-endian targets.
+    // Set the tag after copying so it is clear during the assertion.
+    mBits |= 1;
   }
 
   constexpr bool isOk() const { return (mBits & 1) == 0; }
@@ -299,7 +301,9 @@ class ResultImplementation<V, E, PackingStrategy::LowBitTagIsError> {
   constexpr V unwrap() { return inspect(); }
 
   constexpr E inspectErr() const {
-    const auto bits = mBits ^ 1;
+    // Keep the storage width. Integer promotion would put the error after
+    // leading zero bytes when copying a byte or halfword on big endian.
+    const StorageType bits = mBits ^ 1;
     E res;
     std::memcpy(&res, &bits, sizeof(E));
     return res;

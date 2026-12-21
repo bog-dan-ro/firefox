@@ -2320,7 +2320,7 @@
     oldval: WordSized
     newval: WordSized
   # Needs additional temps on LL/SC platforms to extract/insert bits of word.
-#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   num_temps: 3
 #endif
   mir_op: true
@@ -2332,7 +2332,7 @@
     index: WordSized
     value: WordSized
   # Needs additional temps on LL/SC platforms to extract/insert bits of word.
-#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   num_temps: 3
 #endif
   mir_op: true
@@ -2344,7 +2344,7 @@
     index: WordSized
     value: WordSized
   # Needs additional temps on LL/SC platforms to extract/insert bits of word.
-#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   num_temps: 3
 #else
   num_temps: 1
@@ -2362,7 +2362,7 @@
   # Needs additional temps on LL/SC platforms to extract/insert bits of word.
 #if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
   num_temps: 1
-#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   num_temps: 3
 #endif
   mir_op: AtomicTypedArrayElementBinop
@@ -2410,7 +2410,7 @@
     elements: WordSized
     index: WordSized
     value: Int64
-#if !defined(JS_CODEGEN_X86) && !defined(JS_CODEGEN_RISCV64)
+#if !defined(JS_CODEGEN_X86) && !defined(JS_CODEGEN_RISCV64) && !defined(JS_CODEGEN_SPARC64)
   num_temps64: 1
 #endif
   mir_op: AtomicTypedArrayElementBinop
@@ -2422,7 +2422,7 @@
     elements: WordSized
     index: WordSized
     value: Int64
-#if !defined(JS_CODEGEN_X64) && !defined(JS_CODEGEN_RISCV64) && !defined(JS_CODEGEN_LOONG64)
+#if !defined(JS_CODEGEN_X64) && !defined(JS_CODEGEN_RISCV64) && !defined(JS_CODEGEN_SPARC64) && !defined(JS_CODEGEN_LOONG64)
   num_temps64: 1
 #endif
   mir_op: AtomicTypedArrayElementBinop
@@ -3266,7 +3266,7 @@
     memoryBase: WordSized
 #ifdef JS_CODEGEN_X86
   num_temps: 1
-#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   # Temp that may be used on LL/SC platforms for extract/insert bits of word.
   num_temps: 3
 #endif
@@ -3280,7 +3280,7 @@
     memoryBase: WordSized
 #ifdef JS_CODEGEN_X86
   num_temps: 1
-#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   # Temp that may be used on LL/SC platforms for extract/insert bits of word.
   num_temps: 3
 #endif
@@ -3292,7 +3292,7 @@
     ptr: WordSized
     value: WordSized
     memoryBase: WordSized
-#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   # Temp that may be used on LL/SC platforms for extract/insert bits of word.
   num_temps: 3
 #elifdef JS_CODEGEN_X86
@@ -3310,7 +3310,7 @@
     ptr: WordSized
     value: WordSized
     memoryBase: WordSized
-#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   # Temp that may be used on LL/SC platforms for extract/insert bits of word.
   num_temps: 3
 #elif defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
@@ -3866,7 +3866,7 @@
 #endif
   arguments:
     shift: int32_t
-#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
     # Negative divisor case not implemented for all targets.
     negativeDivisor: bool
 #endif
@@ -4670,7 +4670,7 @@
   mir_op: WasmAtomicExchangeHeap
 #endif
 
-#ifdef JS_CODEGEN_RISCV64
+#if defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 - name: DivConstantI
   result_type: WordSized
   operands:

@@ -569,7 +569,8 @@ bool BaselineCacheIRCompiler::emitLoadFixedSlotResult(ObjOperandId objId,
   Register obj = allocator.useRegister(masm, objId);
   AutoScratchRegisterMaybeOutput scratch(allocator, masm, output);
 
-  masm.load32(stubAddress(offsetOffset), scratch);
+  emitLoadStubField(StubFieldOffset(offsetOffset, StubField::Type::RawInt32),
+                    scratch);
   masm.loadValue(BaseIndex(obj, scratch, TimesOne), output.valueReg());
   return true;
 }
@@ -593,7 +594,8 @@ bool BaselineCacheIRCompiler::emitLoadDynamicSlotResult(ObjOperandId objId,
   AutoScratchRegisterMaybeOutput scratch(allocator, masm, output);
   AutoScratchRegister scratch2(allocator, masm);
 
-  masm.load32(stubAddress(offsetOffset), scratch);
+  emitLoadStubField(StubFieldOffset(offsetOffset, StubField::Type::RawInt32),
+                    scratch);
   masm.loadPtr(Address(obj, NativeObject::offsetOfSlots()), scratch2);
   masm.loadValue(BaseIndex(scratch2, scratch, TimesOne), output.valueReg());
   return true;
@@ -909,8 +911,8 @@ bool BaselineCacheIRCompiler::emitStoreSlotShared(bool isFixed,
     scratch2.emplace(allocator, masm);
   }
 
-  Address offsetAddr = stubAddress(offsetOffset);
-  masm.load32(offsetAddr, scratch1);
+  emitLoadStubField(StubFieldOffset(offsetOffset, StubField::Type::RawInt32),
+                    scratch1);
 
   if (isFixed) {
     BaseIndex slot(obj, scratch1, TimesOne);
@@ -952,7 +954,6 @@ bool BaselineCacheIRCompiler::emitAddAndStoreSlotShared(
   AutoScratchRegister scratch2(allocator, masm);
 
   Address newShapeAddr = stubAddress(newShapeOffset);
-  Address offsetAddr = stubAddress(offsetOffset);
 
   if (preserveWrapper) {
     LiveRegisterSet save = liveVolatileRegs();
@@ -965,8 +966,6 @@ bool BaselineCacheIRCompiler::emitAddAndStoreSlotShared(
     // We have to (re)allocate dynamic slots. Do this first, as it's the
     // only fallible operation here. Note that growSlotsPure is fallible but
     // does not GC.
-    Address numNewSlotsAddr = stubAddress(*numNewSlotsOffset);
-
     FailurePath* failure;
     if (!addFailurePath(&failure)) {
       return false;
@@ -980,7 +979,8 @@ bool BaselineCacheIRCompiler::emitAddAndStoreSlotShared(
     masm.loadJSContext(scratch1);
     masm.passABIArg(scratch1);
     masm.passABIArg(obj);
-    masm.load32(numNewSlotsAddr, scratch2);
+    emitLoadStubField(
+        StubFieldOffset(*numNewSlotsOffset, StubField::Type::RawInt32), scratch2);
     masm.passABIArg(scratch2);
     masm.callWithABI<Fn, NativeObject::growSlotsPure>();
     masm.storeCallPointerResult(scratch1);
@@ -994,7 +994,8 @@ bool BaselineCacheIRCompiler::emitAddAndStoreSlotShared(
 
   // Perform the store. No pre-barrier required since this is a new
   // initialization.
-  masm.load32(offsetAddr, scratch1);
+  emitLoadStubField(StubFieldOffset(offsetOffset, StubField::Type::RawInt32),
+                    scratch1);
   if (op == CacheOp::AddAndStoreFixedSlot) {
     BaseIndex slot(obj, scratch1, TimesOne);
     masm.storeValue(val, slot);

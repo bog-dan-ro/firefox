@@ -819,7 +819,7 @@ static bool StructuredCloneHasTransferObjects(
   uint64_t u;
   BufferIterator<uint64_t, SystemAllocPolicy> iter(data);
   MOZ_ALWAYS_TRUE(iter.readBytes(reinterpret_cast<char*>(&u), sizeof(u)));
-  uint32_t tag = uint32_t(u >> 32);
+  uint32_t tag = uint32_t(NativeEndian::swapFromLittleEndian(u) >> 32);
   return (tag == SCTAG_TRANSFER_MAP_HEADER);
 }
 
@@ -3604,8 +3604,10 @@ bool JSStructuredCloneReader::readTransferMap() {
     return false;
   }
 
-  headerPos.write(
-      PairToUInt64(SCTAG_TRANSFER_MAP_HEADER, SCTAG_TM_TRANSFERRING));
+  // BufferIterator writes raw words. Keep in-place updates in the same
+  // little-endian representation as SCOutput::writePair.
+  headerPos.write(NativeEndian::swapToLittleEndian(
+      PairToUInt64(SCTAG_TRANSFER_MAP_HEADER, SCTAG_TM_TRANSFERRING)));
 
   uint64_t numTransferables;
   MOZ_ALWAYS_TRUE(in.readPair(&tag, &data));
@@ -3719,7 +3721,8 @@ bool JSStructuredCloneReader::readTransferMap() {
 
     // Mark the SCTAG_TRANSFER_MAP_* entry as no longer owned by the input
     // buffer.
-    pos.write(PairToUInt64(tag, JS::SCTAG_TMO_UNOWNED));
+    pos.write(NativeEndian::swapToLittleEndian(
+        PairToUInt64(tag, JS::SCTAG_TMO_UNOWNED)));
     MOZ_ASSERT(!pos.done());
 
     if (!allObjs.append(ObjectValue(*obj))) {
@@ -3733,8 +3736,8 @@ bool JSStructuredCloneReader::readTransferMap() {
   MOZ_ASSERT(tag == SCTAG_TRANSFER_MAP_HEADER);
   MOZ_ASSERT(TransferableMapHeader(data) == SCTAG_TM_TRANSFERRING);
 #endif
-  headerPos.write(
-      PairToUInt64(SCTAG_TRANSFER_MAP_HEADER, SCTAG_TM_TRANSFERRED));
+  headerPos.write(NativeEndian::swapToLittleEndian(
+      PairToUInt64(SCTAG_TRANSFER_MAP_HEADER, SCTAG_TM_TRANSFERRED)));
 
   return true;
 }

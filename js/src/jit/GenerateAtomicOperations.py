@@ -17,7 +17,57 @@ def fmt_insn(s):
     return '"' + s + '\\n\\t"\n'
 
 
+SPARC_LOAD = {8: "ldub", 16: "lduh", 32: "lduw", 64: "ldx"}
+SPARC_STORE = {8: "stb", 16: "sth", 32: "stw", 64: "stx"}
+
+
+def gen_sparc_rmw(fun_name, cpp_type, size, op):
+    # V9 has only word and doubleword CAS. The lowest byte address has
+    # the highest significance on the big-endian target.
+    word = "uint64_t" if size == 64 else "uint32_t"
+    cas = "casx" if size == 64 else "cas"
+    load = SPARC_LOAD[max(size, 32)]
+    shift = f"(4 - {size // 8} - (uintptr_t(addr) & 3)) * 8" if size < 32 else 0
+    address = "uintptr_t(addr) & ~uintptr_t(3)" if size < 32 else "uintptr_t(addr)"
+    extra = f"{cpp_type} expected, " if op == "cmpxchg" else ""
+    reject = "if (old != expected) return old;" if op == "cmpxchg" else ""
+    expr = {
+        "exchange": "val",
+        "cmpxchg": "val",
+        "add": "old + val",
+        "and": "old & val",
+        "or": "old | val",
+        "xor": "old ^ val",
+    }[op]
+    return f"""
+        INLINE_ATTR {cpp_type} {fun_name}({cpp_type}* addr, {extra}{cpp_type} val) {{
+            const uintptr_t base = {address};
+            const unsigned shift = {shift};
+            const {word} mask = {word}(UINT{size}_MAX) << shift;
+            {word} current;
+            asm volatile ("{load} [%1], %0" : "=r"(current) : "r"(base) : "memory");
+            for (;;) {{
+                {cpp_type} old = {cpp_type}(current >> shift);
+                {reject}
+                {word} update = {word}({cpp_type}({expr})) << shift;
+                {word} next = (current & ~mask) | update;
+                asm volatile ("{cas} [%1], %2, %0"
+                              : "+r"(next) : "r"(base), "r"(current) : "memory");
+                if (next == current) {{
+                    AtomicFenceSeqCst();
+                    return old;
+                }}
+                current = next;
+            }}
+        }}"""
+
+
 def gen_seqcst(fun_name):
+    if cpu_arch == "sparc64":
+        return f"""
+            INLINE_ATTR void {fun_name}() {{
+                asm volatile ("membar #StoreLoad" ::: "memory");
+            }}"""
     if cpu_arch in ("x86", "x86_64"):
         return r"""
             INLINE_ATTR void %(fun_name)s() {
@@ -48,6 +98,15 @@ def gen_load(fun_name, cpp_type, size, barrier):
     # - LIRGenerator::visitLoadUnboxedScalar
     # - CodeGenerator::visitAtomicLoad64 (on 64-bit platforms)
     # - MacroAssembler::wasmLoad
+    if cpu_arch == "sparc64":
+        # Linux/sparc64 TSO requires a fence after stores only.
+        return f"""
+            INLINE_ATTR {cpp_type} {fun_name}(const {cpp_type}* arg) {{
+                {cpp_type} res;
+                asm volatile ("{SPARC_LOAD[size]} [%1], %0"
+                              : "=r"(res) : "r"(arg) : "memory");
+                return res;
+            }}"""
     if cpu_arch in ("x86", "x86_64"):
         insns = ""
         if size == 8:
@@ -131,6 +190,14 @@ def gen_store(fun_name, cpp_type, size, barrier):
     # - LIRGenerator::visitStoreUnboxedScalar
     # - CodeGenerator::visitAtomicStore64 (on 64-bit platforms)
     # - MacroAssembler::wasmStore
+    if cpu_arch == "sparc64":
+        fence = "AtomicFenceSeqCst();" if barrier else ""
+        return f"""
+            INLINE_ATTR void {fun_name}({cpp_type}* addr, {cpp_type} val) {{
+                asm volatile ("{SPARC_STORE[size]} %0, [%1]"
+                              : : "r"(val), "r"(addr) : "memory");
+                {fence}
+            }}"""
     if cpu_arch in ("x86", "x86_64"):
         insns = ""
         if size == 8:
@@ -212,6 +279,8 @@ def gen_exchange(fun_name, cpp_type, size):
     # NOTE: the assembly code must match the generated code in:
     # - MacroAssembler::atomicExchange
     # - MacroAssembler::atomicExchange64 (on 64-bit platforms)
+    if cpu_arch == "sparc64":
+        return gen_sparc_rmw(fun_name, cpp_type, size, "exchange")
     if cpu_arch in ("x86", "x86_64"):
         # Request an input/output register for `val` so that we can simply XCHG it
         # with *addr.
@@ -308,6 +377,8 @@ def gen_cmpxchg(fun_name, cpp_type, size):
     # NOTE: the assembly code must match the generated code in:
     # - MacroAssembler::compareExchange
     # - MacroAssembler::compareExchange64
+    if cpu_arch == "sparc64":
+        return gen_sparc_rmw(fun_name, cpp_type, size, "cmpxchg")
     if cpu_arch == "x86" and size == 64:
         # Use a +A constraint to load `oldval` into EDX:EAX as input/output.
         # `newval` is loaded into ECX:EBX.
@@ -478,6 +549,8 @@ def gen_fetchop(fun_name, cpp_type, size, op):
     # NOTE: the assembly code must match the generated code in:
     # - MacroAssembler::atomicFetchOp
     # - MacroAssembler::atomicFetchOp64 (on 64-bit platforms)
+    if cpu_arch == "sparc64":
+        return gen_sparc_rmw(fun_name, cpp_type, size, op)
     if cpu_arch in ("x86", "x86_64"):
         # The `add` operation can be optimized with XADD.
         if op == "add":
@@ -629,6 +702,11 @@ def gen_fetchop(fun_name, cpp_type, size, op):
 
 
 def gen_pause(fun_name):
+    if cpu_arch == "sparc64":
+        return f"""
+            INLINE_ATTR void {fun_name}() {{
+                asm volatile ("nop");
+            }}"""
     if cpu_arch in ("x86", "x86_64"):
         return r"""
             INLINE_ATTR void %(fun_name)s() {
@@ -660,7 +738,10 @@ def gen_copy(fun_name, cpp_type, size, unroll, direction):
         offset = unroll - 1
     insns = ""
     for i in range(unroll):
-        if cpu_arch in ("x86", "x86_64"):
+        if cpu_arch == "sparc64":
+            insns += fmt_insn(f"{SPARC_LOAD[size * 8]} [%[src] + OFFSET], %[scratch]")
+            insns += fmt_insn(f"{SPARC_STORE[size * 8]} %[scratch], [%[dst] + OFFSET]")
+        elif cpu_arch in ("x86", "x86_64"):
             if size == 1:
                 insns += fmt_insn("movb OFFSET(%[src]), %[scratch]")
                 insns += fmt_insn("movb %[scratch], OFFSET(%[dst])")
@@ -752,8 +833,13 @@ namespace jit {
 
 def generate_atomics_header(c_out):
     contents = ""
-    if cpu_arch in ("x86", "x86_64", "aarch64") or (
-        cpu_arch == "arm" and int(buildconfig.substs["ARM_ARCH"]) >= 7
+    if (
+        cpu_arch in ("x86", "x86_64", "aarch64")
+        or (cpu_arch == "arm" and int(buildconfig.substs["ARM_ARCH"]) >= 7)
+        or (
+            cpu_arch == "sparc64"
+            and "JS_CODEGEN_SPARC64" in buildconfig.defines
+        )
     ):
         contents += "#define JS_HAVE_GENERATED_ATOMIC_OPS 1"
 

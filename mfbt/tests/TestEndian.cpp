@@ -296,7 +296,30 @@ void TestBulkInPlaceNoSwap(const T (&aBytes)[Count]) {
   }
 }
 
+static void TestLittleEndianAlignment() {
+  alignas(8) uint8_t data[24];
+  for (size_t offset = 0; offset < 8; offset++) {
+    uint8_t* p = data + 8 + offset;
+    memset(data, 0x55, sizeof(data));
+    LittleEndian::writeUint64(p, 0x89abcdef8765fedcULL);
+    MOZ_RELEASE_ASSERT(p[-1] == 0x55 && p[8] == 0x55);
+    MOZ_RELEASE_ASSERT(p[0] == 0xdc && p[7] == 0x89);
+    MOZ_RELEASE_ASSERT(LittleEndian::readUint64(p) == 0x89abcdef8765fedcULL);
+    MOZ_RELEASE_ASSERT(LittleEndian::readUint32(p) == 0x8765fedcU);
+    MOZ_RELEASE_ASSERT(LittleEndian::readInt16(p) == -292);
+
+    LittleEndian::writeInt32(p, -2);
+    MOZ_RELEASE_ASSERT(LittleEndian::readInt32(p) == -2);
+    MOZ_RELEASE_ASSERT(p[0] == 0xfe && p[3] == 0xff && p[4] == 0xef);
+    LittleEndian::writeUint16(p, 0xabcd);
+    MOZ_RELEASE_ASSERT(LittleEndian::readUint16(p) == 0xabcd);
+    MOZ_RELEASE_ASSERT(p[0] == 0xcd && p[1] == 0xab && p[2] == 0xff);
+    MOZ_RELEASE_ASSERT(p[-1] == 0x55);
+  }
+}
+
 int main() {
+  TestLittleEndianAlignment();
   static const uint8_t unsigned_bytes[16] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
                                              0x07, 0x08, 0x01, 0x02, 0x03, 0x04,
                                              0x05, 0x06, 0x07, 0x08};

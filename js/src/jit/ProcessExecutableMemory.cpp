@@ -418,7 +418,10 @@ static void* ComputeRandomAllocationAddress() {
 #  else
   uint64_t rand = js::GenerateRandomSeed();
 
-#    ifdef HAVE_64BIT_BUILD
+#    if defined(__sparc__) && defined(__arch64__)
+  // Leave the entire reservation below the UltraSPARC III VA hole at 2^43.
+  rand >>= 22;
+#    elif defined(HAVE_64BIT_BUILD)
   // x64 CPUs have a 48-bit address space and on some platforms the OS will
   // give us access to 47 bits, so to be safe we right shift by 18 to leave
   // 46 bits.

@@ -19,6 +19,8 @@
 #  include "jit/loong64/SharedICHelpers-loong64.h"
 #elif defined(JS_CODEGEN_RISCV64)
 #  include "jit/riscv64/SharedICHelpers-riscv64.h"
+#elif defined(JS_CODEGEN_SPARC64)
+#  include "jit/sparc64/SharedICHelpers-sparc64.h"
 #elif defined(JS_CODEGEN_NONE)
 #  include "jit/none/SharedICHelpers-none.h"
 #else

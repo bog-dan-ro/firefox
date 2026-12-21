@@ -372,7 +372,7 @@ void BaseCompiler::boundsCheckBelow4GBAccess(uint32_t memoryIndex,
 // Make sure the ptr could be used as an index register.
 static inline void ToValidIndex(MacroAssembler& masm, RegI32 ptr) {
 #if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   // When ptr is used as an index, it will be added to a 64-bit register.
   // So we should explicitly promote ptr to 64-bit. Since now ptr holds a
   // unsigned 32-bit value, we zero-extend it to 64-bit here.
@@ -693,7 +693,7 @@ void BaseCompiler::executeLoad(MemoryAccessDesc* access, RegPtr instance,
     fcr = masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
   }
   MaybeAddDebugStackMapForTrapOOB(this, fcr);
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   MOZ_ASSERT(temp.isInvalid());
   FaultingCodeRange fcr;
   if (dest.tag == AnyReg::I64) {
@@ -852,7 +852,7 @@ void BaseCompiler::executeStore(MemoryAccessDesc* access, RegPtr instance,
     fcr = masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
   }
   MaybeAddDebugStackMapForTrapOOB(this, fcr);
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   MOZ_ASSERT(temp.isInvalid());
   FaultingCodeRange fcr;
   if (access->type() == Scalar::Int64) {
@@ -1450,7 +1450,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->maybeFree(temps.t2);
 }
 
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -1677,7 +1677,7 @@ static void Deallocate(BaseCompiler* bc, AtomicOp op, RegI64 rv, RegI64 temp) {
   bc->maybeFree(temp);
 }
 
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 
 static void PopAndAllocate(BaseCompiler* bc, AtomicOp op, RegI64* rd,
                            RegI64* rv, RegI64* temp) {
@@ -1912,7 +1912,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->maybeFree(temps.t2);
 }
 
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -2069,7 +2069,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rd, RegI64 rv) {
   bc->maybeFree(rd);
 }
 
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rd, RegI64* rv) {
   *rv = bc->popI64();
@@ -2312,7 +2312,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rexpect, RegI32 rnew,
   bc->maybeFree(temps.t2);
 }
 
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -2574,7 +2574,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {
   bc->freeI64(rnew);
 }
 
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 
 template <typename RegAddressType>
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,

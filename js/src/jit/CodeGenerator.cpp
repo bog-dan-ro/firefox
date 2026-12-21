@@ -2535,18 +2535,22 @@ static bool PrepareAndExecuteRegExp(
                 &doneQuickCheck);
   masm.loadStringChars(input, temp3, CharEncoding::Latin1);
 
-  // if (index + sizeof(uint32_t) <= length) {
-  Label skipMask;
-  masm.sub32(Imm32(4), temp2);
-  masm.branch32(Assembler::GreaterThan, lastIndex, temp2, &skipMask);
+  // Irregexp only creates the four-character mask on little-endian
+  // targets. The character bitset works in either byte order.
+  if constexpr (std::endian::native == std::endian::little) {
+    // if (index + sizeof(uint32_t) <= length) {
+    Label skipMask;
+    masm.sub32(Imm32(4), temp2);
+    masm.branch32(Assembler::GreaterThan, lastIndex, temp2, &skipMask);
 
-  // if ((word & quickCheckMask_) != quickCheckValue_) { return true; }
-  masm.load32(BaseIndex(temp3, lastIndex, TimesOne), temp2);
-  masm.and32(Address(regexpReg, RegExpShared::offsetOfQuickCheckMask()), temp2);
-  masm.branch32(Assembler::NotEqual,
-                Address(regexpReg, RegExpShared::offsetOfQuickCheckValue()),
-                temp2, notFound);
-  masm.bind(&skipMask);
+    // if ((word & quickCheckMask_) != quickCheckValue_) { return true; }
+    masm.load32(BaseIndex(temp3, lastIndex, TimesOne), temp2);
+    masm.and32(Address(regexpReg, RegExpShared::offsetOfQuickCheckMask()), temp2);
+    masm.branch32(Assembler::NotEqual,
+                  Address(regexpReg, RegExpShared::offsetOfQuickCheckValue()),
+                  temp2, notFound);
+    masm.bind(&skipMask);
+  }
 
   // Check the first character against the reject bitset.
   // Load chars[index] into temp2.
@@ -3051,8 +3055,8 @@ static JitCode* GenerateRegExpMatchStubShared(JSContext* cx,
                  ImmWord(0), &oolEntry);
 
   // Similarly, if the |hasIndices| flag is set, fall back to the OOL stub.
-  masm.branchTest32(Assembler::NonZero,
-                    Address(shared, RegExpShared::offsetOfFlags()),
+  masm.load8ZeroExtend(Address(shared, RegExpShared::offsetOfFlags()), temp3);
+  masm.branchTest32(Assembler::NonZero, temp3,
                     Imm32(int32_t(JS::RegExpFlag::HasIndices)), &oolEntry);
 
   Address pairCountAddress = RegExpPairCountAddress();
@@ -3258,7 +3262,7 @@ static JitCode* GenerateRegExpMatchStubShared(JSContext* cx,
   if (isExecMatch) {
     MOZ_ASSERT(object != lastIndex);
     Label notGlobalOrSticky;
-    masm.branchTest32(Assembler::Zero, flagsSlot,
+    masm.branchTestPtr(Assembler::Zero, flagsSlot,
                       Imm32(JS::RegExpFlag::Global | JS::RegExpFlag::Sticky),
                       &notGlobalOrSticky);
     masm.load32(firstMatchPairLimitAddress, lastIndex);
@@ -3274,7 +3278,7 @@ static JitCode* GenerateRegExpMatchStubShared(JSContext* cx,
   masm.bind(&notFound);
   if (isExecMatch) {
     Label notGlobalOrSticky;
-    masm.branchTest32(Assembler::Zero, flagsSlot,
+    masm.branchTestPtr(Assembler::Zero, flagsSlot,
                       Imm32(JS::RegExpFlag::Global | JS::RegExpFlag::Sticky),
                       &notGlobalOrSticky);
     masm.bind(&notFoundZeroLastIndex);
@@ -3885,7 +3889,7 @@ JitCode* JitZone::generateRegExpExecTestStub(JSContext* cx) {
                          pairsVectorStartOffset + MatchPair::offsetOfLimit());
 
   masm.move32(Imm32(1), result);
-  masm.branchTest32(Assembler::Zero, flagsSlot,
+  masm.branchTestPtr(Assembler::Zero, flagsSlot,
                     Imm32(JS::RegExpFlag::Global | JS::RegExpFlag::Sticky),
                     &done);
   masm.load32(matchPairLimit, lastIndex);
@@ -3894,7 +3898,7 @@ JitCode* JitZone::generateRegExpExecTestStub(JSContext* cx) {
 
   masm.bind(&notFound);
   masm.move32(Imm32(0), result);
-  masm.branchTest32(Assembler::Zero, flagsSlot,
+  masm.branchTestPtr(Assembler::Zero, flagsSlot,
                     Imm32(JS::RegExpFlag::Global | JS::RegExpFlag::Sticky),
                     &done);
   masm.storeValue(Int32Value(0), lastIndexSlot);
@@ -6816,7 +6820,8 @@ void CodeGenerator::visitCallDOMNative(LCallDOMNative* call) {
                  static_cast<MCallDOMNative*>(call->mir())->objectKind());
 
   // Push argc from the call instruction into what will become the IonExitFrame
-  masm.Push(Imm32(call->numActualArgs()));
+  masm.Push(ImmWord(uintptr_t(call->numActualArgs())
+                    << IonDOMMethodExitFrameLayout::ArgcShift));
 
   // Push our argv onto the stack
   masm.Push(argArgs);
@@ -7676,7 +7681,7 @@ void JitRuntime::generateIonGenericCallBoundFunction(MacroAssembler& masm,
   size_t argOffset = IonGenericCallArgOffset();
 
   // Check that we won't be pushing too many arguments.
-  masm.load32(flagsSlot, scratch);
+  masm.unboxInt32(flagsSlot, scratch);
   masm.rshift32(Imm32(BoundFunctionObject::NumBoundArgsShift), scratch);
   masm.add32(argcReg, scratch);
   masm.branch32(Assembler::Above, scratch, Imm32(JIT_ARGS_LENGTH_MAX), vmCall);
@@ -7699,7 +7704,7 @@ void JitRuntime::generateIonGenericCallBoundFunction(MacroAssembler& masm,
   // If we have created a stack frame, the JitFrameLayout must also move.
   if (JitStackValueAlignment > 1) {
     Label existingArgsAligned;
-    masm.branchTest32(Assembler::Zero, flagsSlot,
+    masm.branchTestPtr(Assembler::Zero, flagsSlot,
                       Imm32(1 << BoundFunctionObject::NumBoundArgsShift),
                       &existingArgsAligned);
 
@@ -7712,7 +7717,7 @@ void JitRuntime::generateIonGenericCallBoundFunction(MacroAssembler& masm,
 
   // Adjust the stack pointer by the number of bound arguments we're adding.
   Register numBoundArgs = scratch;
-  masm.load32(flagsSlot, numBoundArgs);
+  masm.unboxInt32(flagsSlot, numBoundArgs);
   masm.rshift32(Imm32(BoundFunctionObject::NumBoundArgsShift), numBoundArgs);
   static_assert(JitStackValueAlignment <= 2);
   masm.move32(numBoundArgs, scratch2);
@@ -10688,7 +10693,7 @@ void CodeGenerator::visitGuardBoundFunctionIsConstructor(
 
   Label bail;
   Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot());
-  masm.branchTest32(Assembler::Zero, flagsSlot,
+  masm.branchTestPtr(Assembler::Zero, flagsSlot,
                     Imm32(BoundFunctionObject::IsConstructorFlag), &bail);
   bailoutFrom(&bail, lir->snapshot());
 }
@@ -10792,7 +10797,7 @@ void CodeGenerator::visitFunctionLength(LFunctionLength* lir) {
   Label bail;
 
   // Get the JSFunction flags.
-  masm.load32(Address(function, JSFunction::offsetOfFlagsAndArgCount()),
+  masm.load32(Address(function, JSFunction::offsetOfFlagsAndArgCountPayload()),
               output);
 
   // Functions with a SelfHostedLazyScript must be compiled with the slow-path
@@ -10859,7 +10864,10 @@ static void TableIteratorAdvance(MacroAssembler& masm, Register iter,
 
   // Note: |count| and |index| are stored as PrivateUint32Value. We use add32
   // and store32 to change the payload.
-  masm.add32(Imm32(1), Address(iter, TableIteratorObject::offsetOfCount()));
+  constexpr size_t payloadOffset =
+      std::endian::native == std::endian::big ? sizeof(uint32_t) : 0;
+  masm.add32(Imm32(1),
+             Address(iter, TableIteratorObject::offsetOfCount() + payloadOffset));
 
   masm.unboxInt32(Address(iter, TableIteratorObject::offsetOfIndex()), i);
 
@@ -10879,7 +10887,8 @@ static void TableIteratorAdvance(MacroAssembler& masm, Register iter,
                        JS_HASH_KEY_EMPTY, &seek);
 
   masm.bind(&done);
-  masm.store32(i, Address(iter, TableIteratorObject::offsetOfIndex()));
+  masm.store32(i,
+               Address(iter, TableIteratorObject::offsetOfIndex() + payloadOffset));
 }
 
 // Corresponds to TableIteratorObject::finish.
@@ -14377,6 +14386,9 @@ static void CopyStringChars(MacroAssembler& masm, Register to, Register from,
       toEncoding == CharEncoding::Latin1 ? sizeof(char) : sizeof(char16_t);
 
   // Try to copy multiple characters at once when both encoding are equal.
+  // Dependent strings and concatenation destinations are only aligned
+  // to the character width. V9 traps on wider unaligned loads and stores.
+#if !defined(JS_CODEGEN_SPARC64)
   if (fromEncoding == toEncoding) {
     constexpr size_t ptrWidth = sizeof(uintptr_t);
 
@@ -14481,7 +14493,10 @@ static void CopyStringChars(MacroAssembler& masm, Register to, Register from,
     }
 
     masm.bind(&done);
-  } else {
+    return;
+  }
+#endif
+  {
     Label start;
     masm.bind(&start);
     masm.loadChar(Address(from, 0), byteOpScratch, fromEncoding);
@@ -20100,6 +20115,17 @@ void CodeGenerator::visitLoadUnboxedInt64(LLoadUnboxedInt64* lir) {
   source.match([&](const auto& source) { masm.load64(source, out); });
 }
 
+// TypedArray accesses require natural alignment on SPARC. DataView has
+// no such guarantee, even for an integer read in native byte order.
+static bool CanUseUnalignedTypedArrayAccess(Scalar::Type type) {
+#ifdef JS_CODEGEN_SPARC64
+  return false;
+#else
+  return !Scalar::isFloatingType(type) ||
+         MacroAssembler::SupportsFastUnalignedFPAccesses();
+#endif
+}
+
 static bool IsNativeEndian(const LAllocation* littleEndian) {
   constexpr bool isLittleEndian = std::endian::native == std::endian::little;
   return littleEndian->isConstant() &&
@@ -20139,10 +20165,7 @@ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
 
   bool noSwap = IsNativeEndian(littleEndian);
 
-  // Directly load if no byte swap is needed and the platform supports unaligned
-  // accesses for the access.  (Such support is assumed for integer types.)
-  if (noSwap && (!Scalar::isFloatingType(storageType) ||
-                 MacroAssembler::SupportsFastUnalignedFPAccesses())) {
+  if (noSwap && CanUseUnalignedTypedArrayAccess(storageType)) {
     Label fail;
     source.match([&](const auto& source) {
       masm.loadFromTypedArray(storageType, source, out, temp1, temp2, &fail,
@@ -20157,6 +20180,18 @@ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
 
   // Load the value into a gpr register.
   source.match([&](const auto& source) {
+#ifdef JS_CODEGEN_SPARC64
+    if (littleEndian->isConstant() && !noSwap) {
+      // V9 ASI_PRIMARY_LITTLE handles byte order as part of the load.
+      Register dest = storageType == Scalar::Float64 ? temp64.reg
+                      : out.isFloat() ? temp1 : out.gpr();
+      unsigned width = Scalar::byteSize(storageType);
+      masm.loadUnaligned(source, dest, width,
+                         storageType == Scalar::Int16 || width == 4, true);
+      noSwap = true;
+      return;
+    }
+#endif
     switch (storageType) {
       case Scalar::Int16:
         masm.load16UnalignedSignExtend(source, out.gpr());
@@ -20275,6 +20310,15 @@ void CodeGenerator::visitLoadDataViewElement64(LLoadDataViewElement64* lir) {
   auto source = ToAddressOrBaseIndex(elements, lir->index(), Scalar::Uint8);
 
   bool noSwap = IsNativeEndian(littleEndian);
+
+#ifdef JS_CODEGEN_SPARC64
+  if (littleEndian->isConstant() && !noSwap) {
+    source.match([&](const auto& source) {
+      masm.loadLittleEndian(source, out.reg, sizeof(uint64_t));
+    });
+    return;
+  }
+#endif
 
   // Load the value into a register.
   source.match([&](const auto& source) { masm.load64Unaligned(source, out); });
@@ -20455,11 +20499,7 @@ void CodeGenerator::visitStoreDataViewElement(LStoreDataViewElement* lir) {
 
   bool noSwap = IsNativeEndian(littleEndian);
 
-  // Directly store if no byte swap is needed and the platform supports
-  // unaligned accesses for the access.  (Such support is assumed for integer
-  // types.)
-  if (noSwap && (!Scalar::isFloatingType(writeType) ||
-                 MacroAssembler::SupportsFastUnalignedFPAccesses())) {
+  if (noSwap && CanUseUnalignedTypedArrayAccess(writeType)) {
     dest.match([&](const auto& dest) {
       StoreToTypedArray(masm, writeType, value, dest, temp, volatileRegs);
     });
@@ -20501,6 +20541,16 @@ void CodeGenerator::visitStoreDataViewElement(LStoreDataViewElement* lir) {
     default:
       MOZ_CRASH("Invalid typed array type");
   }
+
+#ifdef JS_CODEGEN_SPARC64
+  if (littleEndian->isConstant() && !noSwap) {
+    Register bits = writeType == Scalar::Float64 ? temp64.reg : temp;
+    dest.match([&](const auto& dest) {
+      masm.storeUnaligned(bits, dest, Scalar::byteSize(writeType), true);
+    });
+    return;
+  }
+#endif
 
   if (!noSwap) {
     // Swap the bytes in the loaded value.
@@ -20576,10 +20626,21 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
 
   bool noSwap = IsNativeEndian(littleEndian);
 
-  // Directly store if no byte swap is needed and the platform supports
-  // unaligned accesses for the access.  (Such support is assumed for integer
-  // types.)
-  if (noSwap) {
+#ifdef JS_CODEGEN_SPARC64
+  if (littleEndian->isConstant()) {
+    if (IsConstant(value)) {
+      masm.move64(Imm64(ToInt64(value)), temp);
+    } else {
+      temp = ToRegister64(value);
+    }
+    dest.match([&](const auto& dest) {
+      masm.storeUnaligned(temp.reg, dest, sizeof(uint64_t), !noSwap);
+    });
+    return;
+  }
+#endif
+
+  if (noSwap && CanUseUnalignedTypedArrayAccess(lir->mir()->writeType())) {
     dest.match(
         [&](const auto& dest) { StoreToTypedBigIntArray(masm, value, dest); });
     return;
@@ -20601,14 +20662,13 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
     }
   }
 
-  // Swap the bytes in the loaded value.
-  Label skip;
-  BranchIfNativeEndian(masm, littleEndian, &skip);
-
-  masm.byteSwap64(temp);
-
-  if (skip.used()) {
-    masm.bind(&skip);
+  if (!noSwap) {
+    Label skip;
+    BranchIfNativeEndian(masm, littleEndian, &skip);
+    masm.byteSwap64(temp);
+    if (skip.used()) {
+      masm.bind(&skip);
+    }
   }
 
   // Store the value into the destination.
@@ -22658,7 +22718,7 @@ void CodeGenerator::visitResumeFrameArg(LResumeFrameArg* lir) {
 #ifdef DEBUG
   // The slots are only valid and traced on GC while this frame is mid-resume.
   Label ok;
-  masm.branchTest32(Assembler::NonZero, AddressOfFrameDescriptor(),
+  masm.branchTestPtr(Assembler::NonZero, AddressOfFrameDescriptor(),
                     Imm32(FrameDescriptor::IsResumingGenerator), &ok);
   masm.assumeUnreachable("ResumeFrameArgs read outside a generator resume");
   masm.bind(&ok);
@@ -22672,7 +22732,7 @@ void CodeGenerator::visitResumeFrameArg(LResumeFrameArg* lir) {
 void CodeGenerator::visitIsResumingGenerator(LIsResumingGenerator* lir) {
   Register output = ToRegister(lir->output());
   Label isResuming, done;
-  masm.branchTest32(Assembler::NonZero, AddressOfFrameDescriptor(),
+  masm.branchTestPtr(Assembler::NonZero, AddressOfFrameDescriptor(),
                     Imm32(FrameDescriptor::IsResumingGenerator), &isResuming);
   masm.move32(Imm32(0), output);
   masm.jump(&done);
@@ -22685,7 +22745,7 @@ void CodeGenerator::visitIsResumingGeneratorAndBranch(
     LIsResumingGeneratorAndBranch* lir) {
   Label* ifTrue = getJumpLabelForBranch(lir->ifTrue());
   Label* ifFalse = getJumpLabelForBranch(lir->ifFalse());
-  masm.branchTest32(Assembler::NonZero, AddressOfFrameDescriptor(),
+  masm.branchTestPtr(Assembler::NonZero, AddressOfFrameDescriptor(),
                     Imm32(FrameDescriptor::IsResumingGenerator), ifTrue);
   if (!isNextBlock(lir->ifFalse()->lir())) {
     masm.jump(ifFalse);

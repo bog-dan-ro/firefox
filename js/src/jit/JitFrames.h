@@ -7,6 +7,7 @@
 
 #include "mozilla/Assertions.h"
 
+#include <bit>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -885,7 +886,13 @@ class IonDOMMethodExitFrameLayout {
     return reinterpret_cast<JS::Value*>(&loCalleeResult_);
   }
   inline JSObject** thisObjAddress() { return &thisObj_; }
-  inline uintptr_t argc() { return argc_; }
+  // JSJitMethodCallArgs overlays argv_ and the first unsigned in the
+  // following word. Its remaining bytes contain zero-valued flags.
+  static constexpr unsigned ArgcShift =
+      std::endian::native == std::endian::big
+          ? (sizeof(uintptr_t) - sizeof(unsigned)) * 8
+          : 0;
+  inline uintptr_t argc() { return argc_ >> ArgcShift; }
 };
 
 inline bool IonDOMExitFrameLayout::isMethodFrame() {

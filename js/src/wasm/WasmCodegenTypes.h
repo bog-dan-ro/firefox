@@ -267,7 +267,7 @@ class FaultingCodeRange {
   static constexpr uint32_t kMaxInsnLength = 15;
 #elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||    \
     defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_MIPS64) || \
-    defined(JS_CODEGEN_LOONG64)
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_SPARC64)
   // These are fixed-length-insn targets, at least for the code we generate.  In
   // particular, ARM-Thumb2 has both insn lengths 2 and 4, but we don't generate
   // that.  Same for the RiscV compressed-instruction extension.

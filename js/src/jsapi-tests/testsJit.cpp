@@ -16,6 +16,8 @@ void PrepareJit(js::jit::MacroAssembler& masm) {
 #if defined(JS_CODEGEN_ARM64)
   masm.Mov(PseudoStackPointer64, sp);
   masm.SetStackPointer64(PseudoStackPointer64);
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.enterJitWindow();
 #endif
 
   AllocatableRegisterSet regs(RegisterSet::All());
@@ -66,6 +68,8 @@ bool ExecuteJit(JSContext* cx, js::jit::MacroAssembler& masm) {
 
   // Reset stack pointer.
   masm.SetStackPointer64(PseudoStackPointer64);
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.leaveWindow(zero);
 #else
   // Exit the JIT-ed code using the ABI return style.
   masm.abiret();

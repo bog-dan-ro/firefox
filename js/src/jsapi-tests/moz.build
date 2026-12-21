@@ -172,6 +172,9 @@ SOURCES += [
     "hidePointer.cpp",
 ]
 
+if CONFIG["JS_CODEGEN_SPARC64"]:
+    SOURCES += ["testJitSparc64Backend.cpp"]
+
 if not CONFIG["JS_CODEGEN_NONE"]:
     UNIFIED_SOURCES += [
         "testJitABIcalls.cpp",

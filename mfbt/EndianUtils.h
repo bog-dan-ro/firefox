@@ -425,6 +425,38 @@ class Endian : private EndianUtils {
    */
   template <typename T>
   static T read(const void* aPtr) {
+#if defined(__sparc__) && defined(__arch64__) && defined(__GNUC__)
+    if constexpr (ThisEndian == std::endian::little) {
+      // V9 ASI_PRIMARY_LITTLE loads require natural alignment. Give the
+      // compiler that fact for the memcpy and swap below. Assemble an
+      // unaligned value in registers to avoid a swap through the stack.
+      if (uintptr_t(aPtr) & (sizeof(T) - 1)) {
+        const auto* bytes = static_cast<const uint8_t*>(aPtr);
+        uint64_t bits = 0;
+        for (size_t i = 0; i < sizeof(T); i++) {
+          bits |= uint64_t(bytes[i]) << (8 * i);
+        }
+        return static_cast<T>(bits);
+      }
+#  if defined(__clang__)
+      aPtr = __builtin_assume_aligned(aPtr, sizeof(T));
+#  else
+      // GCC uses libgcc byte-swap calls for the aligned memcpy below.
+      using Bytes = uint8_t[sizeof(T)];
+      const auto& input = *static_cast<const Bytes*>(aPtr);
+      T value;
+      if constexpr (sizeof(T) == 2) {
+        __asm__("lduha [%1] 0x88, %0" : "=r"(value) : "r"(aPtr), "m"(input));
+      } else if constexpr (sizeof(T) == 4) {
+        __asm__("lda [%1] 0x88, %0" : "=r"(value) : "r"(aPtr), "m"(input));
+      } else {
+        static_assert(sizeof(T) == 8);
+        __asm__("ldxa [%1] 0x88, %0" : "=r"(value) : "r"(aPtr), "m"(input));
+      }
+      return value;
+#  endif
+    }
+#endif
     T Val;
     memcpy(static_cast<void*>(&Val), aPtr, sizeof(T));
     return maybeSwap<ThisEndian, std::endian::native>(Val);
@@ -436,6 +468,33 @@ class Endian : private EndianUtils {
    */
   template <typename T>
   static void write(void* aPtr, T aValue) {
+#if defined(__sparc__) && defined(__arch64__) && defined(__GNUC__)
+    if constexpr (ThisEndian == std::endian::little) {
+      // As in read(), use an ASI store only for an aligned destination.
+      if (uintptr_t(aPtr) & (sizeof(T) - 1)) {
+        auto* bytes = static_cast<uint8_t*>(aPtr);
+        for (size_t i = 0; i < sizeof(T); i++) {
+          bytes[i] = uint8_t(uint64_t(aValue) >> (8 * i));
+        }
+        return;
+      }
+#  if defined(__clang__)
+      aPtr = __builtin_assume_aligned(aPtr, sizeof(T));
+#  else
+      using Bytes = uint8_t[sizeof(T)];
+      auto& output = *static_cast<Bytes*>(aPtr);
+      if constexpr (sizeof(T) == 2) {
+        __asm__("stha %1, [%2] 0x88" : "=m"(output) : "r"(aValue), "r"(aPtr));
+      } else if constexpr (sizeof(T) == 4) {
+        __asm__("sta %1, [%2] 0x88" : "=m"(output) : "r"(aValue), "r"(aPtr));
+      } else {
+        static_assert(sizeof(T) == 8);
+        __asm__("stxa %1, [%2] 0x88" : "=m"(output) : "r"(aValue), "r"(aPtr));
+      }
+      return;
+#  endif
+    }
+#endif
     T tmp = maybeSwap<std::endian::native, ThisEndian>(aValue);
     memcpy(aPtr, &tmp, sizeof(T));
   }

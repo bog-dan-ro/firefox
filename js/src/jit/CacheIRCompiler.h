@@ -1403,8 +1403,8 @@ class CacheIRStubInfo {
   }
 
   int32_t getStubRawInt32(const uint8_t* stubData, uint32_t offset) const {
-    MOZ_ASSERT(uintptr_t(stubData + offset) % sizeof(int32_t) == 0);
-    return *reinterpret_cast<const int32_t*>(stubData + offset);
+    // Stored as a whole word: a 32-bit load is the high half on big endian.
+    return int32_t(getStubRawWord(stubData, offset));
   }
 
   int32_t getStubRawInt32(ICCacheIRStub* stub, uint32_t offset) const {

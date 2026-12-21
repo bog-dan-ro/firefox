@@ -234,7 +234,8 @@ struct NativeIterator : public NativeIteratorListNode {
   uint32_t ownPropertyCount_;  // initialized by constructor
   HashNumber shapesHash_;      // initialized by constructor
   uint16_t protoShapeCount_ = 0;
-  uint8_t flags_ = 0;
+  // JIT code reads and updates the flags with aligned 32-bit operations.
+  uint32_t flags_ = 0;
 
  public:
   // For cacheable native iterators, whether the iterator is currently

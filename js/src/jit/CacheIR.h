@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <bit>
+
 #include "jstypes.h"
 
 #include "jit/CacheIROpsGenerated.h"
@@ -258,6 +260,10 @@ class StubField {
 
     Limit
   };
+
+  // RawInt32 occupies a full word. Only adjust the address of 32-bit loads.
+  static constexpr size_t RawInt32Offset =
+      std::endian::native == std::endian::big ? sizeof(uintptr_t) - 4 : 0;
 
   static bool sizeIsWord(Type type) {
     MOZ_ASSERT(type != Type::Limit);

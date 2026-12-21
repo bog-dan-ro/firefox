@@ -21,11 +21,26 @@ using mozilla::UniquePtr;
   MOZ_RELEASE_ASSERT(expr)
 
 enum struct TestUnusedZeroEnum : int16_t { Ok = 0, NotOk = 1 };
+enum class SmallError : uint8_t { Failed = 2 };
+enum class ShortError : uint16_t { Failed = 0x1234 };
 
 namespace mozilla::detail {
 template <>
 struct UnusedZero<TestUnusedZeroEnum> : UnusedZeroEnum<TestUnusedZeroEnum> {};
+template <>
+struct HasFreeLSB<SmallError> : std::true_type {};
+template <>
+struct HasFreeLSB<ShortError> : std::true_type {};
 }  // namespace mozilla::detail
+
+template <typename V, typename E>
+static void SmallTaggedErrorTest() {
+  static_assert(mozilla::detail::SelectResultImpl<V, E>::value ==
+                mozilla::detail::PackingStrategy::LowBitTagIsError);
+  Result<V, E> result = Err(E::Failed);
+  MOZ_RELEASE_ASSERT(result.isErr());
+  MOZ_RELEASE_ASSERT(result.unwrapErr() == E::Failed);
+}
 
 struct Failed {};
 
@@ -892,6 +907,9 @@ void EqualityTest() {
 /* * */
 
 int main() {
+  SmallTaggedErrorTest<int*, SmallError>();
+  SmallTaggedErrorTest<Ok, SmallError>();
+  SmallTaggedErrorTest<Ok, ShortError>();
   BasicTests();
   InPlaceConstructionTests();
   TypeConversionTests();

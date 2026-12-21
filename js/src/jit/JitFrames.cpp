@@ -83,7 +83,12 @@ static inline int32_t ReadFrameInt32Slot(JitFrameLayout* fp, int32_t slot) {
 }
 
 static inline bool ReadFrameBooleanSlot(JitFrameLayout* fp, int32_t slot) {
+#ifdef JS_CODEGEN_SPARC64
+  // Boolean spills use a full word. Its first byte is always zero on V9.
+  return ReadFrameInt32Slot(fp, slot) != 0;
+#else
   return *(bool*)AddressOfFrameSlot(fp, slot);
+#endif
 }
 
 static uint32_t NumArgAndLocalSlots(const InlineFrameIterator& frame) {

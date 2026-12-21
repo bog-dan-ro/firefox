@@ -951,6 +951,19 @@ void SMRegExpMacroAssembler::LoadCurrentCharacterUnchecked(int cp_offset,
                                                            int characters) {
   BaseIndex address(input_end_pointer_, current_position_, js::jit::TimesOne,
                     cp_offset * char_size());
+#ifdef JS_CODEGEN_SPARC64
+  // RegExp masks put the first character in the low bits.
+  if (characters > 1) {
+    if (mode_ == LATIN1) {
+      masm_.loadLittleEndian(address, current_character_, characters);
+    } else {
+      MOZ_ASSERT(characters == 2);
+      masm_.load32Unaligned(address, current_character_);
+      masm_.rotateRight(Imm32(16), current_character_, current_character_);
+    }
+    return;
+  }
+#endif
   if (mode_ == LATIN1) {
     if (characters == 4) {
       masm_.load32(address, current_character_);
@@ -1202,6 +1215,9 @@ void SMRegExpMacroAssembler::createStackFrame() {
 
   // Initialize the PSP from the SP.
   masm_.initPseudoStackPtr();
+#elif defined(JS_CODEGEN_SPARC64)
+  masm_.enterJitWindow();
+  masm_.mv(js::jit::IntArgReg0, js::jit::i0);
 #endif
 
   masm_.Push(js::jit::FramePointer);
@@ -1530,6 +1546,8 @@ void SMRegExpMacroAssembler::exitHandler() {
 
   // Perform a plain Ret(), as abiret() will move SP <- PSP and that is wrong.
   masm_.Ret(vixl::lr);
+#elif defined(JS_CODEGEN_SPARC64)
+  masm_.leaveWindow(js::jit::ReturnReg);
 #else
   masm_.abiret();
 #endif

@@ -4610,7 +4610,7 @@ bool CacheIRCompiler::emitGuardBoundFunctionIsConstructor(ObjOperandId objId) {
   }
 
   Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot());
-  masm.branchTest32(Assembler::Zero, flagsSlot,
+  masm.branchTestPtr(Assembler::Zero, flagsSlot,
                     Imm32(BoundFunctionObject::IsConstructorFlag),
                     failure->label());
   return true;
@@ -4644,7 +4644,7 @@ bool CacheIRCompiler::emitLoadFunctionLengthResult(ObjOperandId objId) {
   }
 
   // Get the JSFunction flags and arg count.
-  masm.load32(Address(obj, JSFunction::offsetOfFlagsAndArgCount()), scratch);
+  masm.load32(Address(obj, JSFunction::offsetOfFlagsAndArgCountPayload()), scratch);
 
   // Functions with a SelfHostedLazyScript must be compiled with the slow-path
   // before the function length is known. If the length was previously resolved,
@@ -5522,7 +5522,7 @@ bool CacheIRCompiler::emitGuardFunctionHasValidJitEntry(ObjOperandId funId) {
     return false;
   }
 
-  masm.load32(Address(fun, JSFunction::offsetOfFlagsAndArgCount()), scratch);
+  masm.load32(Address(fun, JSFunction::offsetOfFlagsAndArgCountPayload()), scratch);
   masm.branchTest32(Assembler::Zero, scratch,
                     Imm32(FunctionFlags::HasJitEntryFlags()), failure->label());
 
@@ -8549,6 +8549,11 @@ bool CacheIRCompiler::emitLoadTypeOfEqObjectResult(ObjOperandId objId,
     masm.setupUnalignedABICall(scratch);
     masm.passABIArg(obj);
     masm.move32(Imm32(TypeofEqOperand(type, compareOp).rawValue()), scratch);
+#ifdef JS_CODEGEN_SPARC64
+    // A one-byte aggregate occupies the most significant byte of a V9 slot.
+    static_assert(sizeof(TypeofEqOperand) == 1);
+    masm.lshiftPtr(Imm32(56), scratch);
+#endif
     masm.passABIArg(scratch);
     masm.callWithABI<Fn, TypeOfEqObject>();
     masm.storeCallBoolResult(scratch);
@@ -9656,6 +9661,7 @@ void CacheIRCompiler::emitLoadStubField(StubFieldOffset val, Register dest) {
         masm.loadPtr(load, dest);
         break;
       case StubField::Type::RawInt32:
+        load.offset += StubField::RawInt32Offset;
         masm.load32(load, dest);
         break;
       default:

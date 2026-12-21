@@ -865,7 +865,13 @@ class MemoryTracker {
    private:
 #  ifdef JS_64BIT
     // Pack this into a single word on 64 bit platforms.
+#    ifdef __sparc__
+    // Linux/SPARC64 maps non-GC allocations on both sides of the VA
+    // hole. Sign-extend high addresses when unpacking the pointer.
+    intptr_t ptr_ : 56;
+#    else
     uintptr_t ptr_ : 56;
+#    endif
     uintptr_t use_ : 8;
 #  else
     uintptr_t ptr_ : 32;

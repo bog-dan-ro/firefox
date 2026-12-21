@@ -5,6 +5,7 @@
 #include "mozilla/FloatingPoint.h"
 #include "mozilla/IntegerTypeTraits.h"
 
+#include <bit>
 #include <type_traits>
 
 #include "jit/ABIFunctions.h"
@@ -170,22 +171,26 @@ static_assert(
 static_assert(
     std::is_same_v<PadSeq_t<4, 1>, std::integer_sequence<uint8_t, 0, 0, 0>>);
 
-// Spread an integer value `Value` into a new std::integer_sequence of `N`
-// uint8_t elements, using Little Endian ordering of bytes.
+// Spread Value into N bytes in the order used by native memory operands.
 template <size_t N, uint64_t Value, uint8_t... Rest>
-constexpr auto FillLESeq() {
+constexpr auto FillNativeSeq() {
   if constexpr (N == 0) {
     return std::integer_sequence<uint8_t, Rest...>{};
+  } else if constexpr (std::endian::native == std::endian::big) {
+    return FillNativeSeq<N - 1, (Value >> 8), uint8_t(Value), Rest...>();
   } else {
-    return FillLESeq<N - 1, (Value >> 8), Rest..., uint8_t(Value & 0xff)>();
+    return FillNativeSeq<N - 1, (Value >> 8), Rest..., uint8_t(Value)>();
   }
 }
 
 template <size_t N, uint64_t Value>
-using FillSeq_t = decltype(FillLESeq<N, Value>());
+using FillSeq_t = decltype(FillNativeSeq<N, Value>());
 
-static_assert(std::is_same_v<FillSeq_t<4, 2>,
-                             std::integer_sequence<uint8_t, 2, 0, 0, 0>>);
+static_assert(std::is_same_v<
+              FillSeq_t<4, 2>,
+              std::conditional_t<std::endian::native == std::endian::big,
+                                 std::integer_sequence<uint8_t, 0, 0, 0, 2>,
+                                 std::integer_sequence<uint8_t, 2, 0, 0, 0>>>);
 
 // Given a list of template parameters, generate an std::integer_sequence of
 // size_t, where each element is 1 larger than the previous one. The generated
@@ -358,11 +363,19 @@ template <uint8_t... Buffer, typename Arg, typename... Args, uint64_t Val,
 struct ArgsBuffer<std::integer_sequence<uint8_t, Buffer...>,
                   std::integer_sequence<uint64_t, Val, Values...>, Arg,
                   Args...> {
+  // Narrow integers occupy the low bits of a word. Aggregates use the
+  // leading bytes, and float moves read just the size of the float.
+  using Data = FillSeq_t<ActualSizeOf<Arg>(), Val>;
+  using Pad = CstSeq_t<BackPadBytes<Arg>(), 0x55>;
+  static constexpr bool rightJustify =
+      std::endian::native == std::endian::big &&
+      (std::is_integral_v<Arg> || std::is_enum_v<Arg>);
+  using Slot = std::conditional_t<rightJustify, Concat_t<Pad, Data>,
+                                  Concat_t<Data, Pad>>;
   using type = typename ArgsBuffer<
-      Concat_t<std::integer_sequence<uint8_t, Buffer...>,
-               Concat_t<PadSeq_t<ActualAlignOf<Arg>(), sizeof...(Buffer)>,
-                        Concat_t<FillSeq_t<ActualSizeOf<Arg>(), Val>,
-                                 CstSeq_t<BackPadBytes<Arg>(), 0x55>>>>,
+      Concat_t<
+          std::integer_sequence<uint8_t, Buffer...>,
+          Concat_t<PadSeq_t<ActualAlignOf<Arg>(), sizeof...(Buffer)>, Slot>>,
       std::integer_sequence<uint64_t, Values...>, Args...>::type;
 };
 
@@ -377,7 +390,20 @@ using ArgsBuffer_t =
 
 // NOTE: The representation of the boolean might be surprising in this test
 // case, see AtLeastSize function for an explanation.
-#ifdef JS_64BIT
+#if defined(JS_CODEGEN_SPARC64)
+static_assert(
+    std::is_same_v<
+        ArgsBuffer_t<std::integer_sequence<uint64_t, 42, 51>, uint64_t, bool>,
+        std::integer_sequence<uint8_t, 0, 0, 0, 0, 0, 0, 0, 42, 0x55, 0x55,
+                              0x55, 0x55, 0x55, 0x55, 0x55, 51>>);
+static_assert(
+    std::is_same_v<
+        ArgsBuffer_t<std::integer_sequence<uint64_t, 0xffffffff, 0xffffffff>,
+                     uint8_t, uint16_t>,
+        std::integer_sequence<uint8_t, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+                              0xff, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xff,
+                              0xff>>);
+#elif defined(JS_64BIT)
 static_assert(sizeof(uintptr_t) == 8);
 static_assert(
     std::is_same_v<
@@ -713,6 +739,9 @@ class JitABICall final : public jsapitest::RuntimeTest,
     regs.take(base);
 #elif defined(JS_CODEGEN_LOONG64)
     Register base = t0;
+    regs.take(base);
+#elif defined(JS_CODEGEN_SPARC64)
+    Register base = l1;
     regs.take(base);
 #elif defined(JS_CODEGEN_RISCV64)
     Register base = t0;

@@ -113,7 +113,7 @@ static constexpr Register RabaldrScratchI32 = CallTempReg2;
 static constexpr Register RabaldrScratchI32 = CallTempReg2;
 #endif
 
-#ifdef JS_CODEGEN_RISCV64
+#if defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 #  define RABALDR_SCRATCH_I32
 static constexpr Register RabaldrScratchI32 = CallTempReg2;
 #endif
@@ -386,7 +386,7 @@ struct SpecificRegs {
   SpecificRegs() : abiReturnRegI64(ReturnReg64) {}
 };
 #elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
 struct SpecificRegs {
   // Required by gcc.
   SpecificRegs() {}

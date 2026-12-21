@@ -520,7 +520,11 @@ static void LoadUint8Operand(MacroAssembler& masm, Register dest) {
 
 static void LoadUint16Operand(MacroAssembler& masm, Register dest) {
   Register pc = LoadBytecodePC(masm, dest);
+#ifdef JS_CODEGEN_SPARC64
+  masm.loadLittleEndian(Address(pc, sizeof(jsbytecode)), dest, 2);
+#else
   masm.load16ZeroExtend(Address(pc, sizeof(jsbytecode)), dest);
+#endif
 }
 
 static void LoadConstantCompareOperand(MacroAssembler& masm,
@@ -538,28 +542,41 @@ static void LoadConstantCompareOperand(MacroAssembler& masm,
 
 static void LoadInt32Operand(MacroAssembler& masm, Register dest) {
   Register pc = LoadBytecodePC(masm, dest);
+#ifdef JS_CODEGEN_SPARC64
+  masm.loadLittleEndian(Address(pc, sizeof(jsbytecode)), dest, 4);
+#else
   masm.load32(Address(pc, sizeof(jsbytecode)), dest);
+#endif
 }
 
 static void LoadInt32OperandSignExtendToPtr(MacroAssembler& masm, Register pc,
                                             Register dest) {
+#ifdef JS_CODEGEN_SPARC64
+  masm.loadLittleEndian(Address(pc, sizeof(jsbytecode)), dest, 4);
+#else
   masm.load32SignExtendToPtr(Address(pc, sizeof(jsbytecode)), dest);
+#endif
 }
 
 static void LoadUint24Operand(MacroAssembler& masm, size_t offset,
                               Register dest) {
   // Load the opcode and operand, then left shift to discard the opcode.
   Register pc = LoadBytecodePC(masm, dest);
+#ifdef JS_CODEGEN_SPARC64
+  masm.loadLittleEndian(Address(pc, offset), dest, 4);
+#else
   masm.load32(Address(pc, offset), dest);
+#endif
   masm.rshift32(Imm32(8), dest);
 }
 
 static void LoadInlineValueOperand(MacroAssembler& masm, ValueOperand dest) {
-  // Note: the Value might be unaligned but as above we rely on all our
-  // platforms having appropriate support for unaligned accesses (except for
-  // floating point instructions on ARM).
   Register pc = LoadBytecodePC(masm, dest.scratchReg());
+#ifdef JS_CODEGEN_SPARC64
+  masm.loadLittleEndian(Address(pc, sizeof(jsbytecode)), dest.valueReg(), 8);
+#else
   masm.loadUnalignedValue(Address(pc, sizeof(jsbytecode)), dest);
+#endif
 }
 
 template <typename Handler>
@@ -1418,7 +1435,7 @@ void BaselineCompilerCodeGen::emitInitFrameFields(Register nonFunctionEnv) {
   // If the HasInlinedICScript flag is set in the frame descriptor, then load
   // the inlined ICScript from our caller's frame and store it in our own frame.
   Label notInlined, done;
-  masm.branchTest32(Assembler::Zero, frame.addressOfDescriptor(),
+  masm.branchTestPtr(Assembler::Zero, frame.addressOfDescriptor(),
                     Imm32(FrameDescriptor::HasInlinedICScript), &notInlined);
   masm.loadPtr(Address(FramePointer, 0), scratch);
   masm.loadPtr(
@@ -1484,7 +1501,7 @@ void BaselineInterpreterCodeGen::emitInitFrameFields(Register nonFunctionEnv) {
 
   // Load the ICScript in scratch2..
   Label inlined, haveICScript;
-  masm.branchTest32(Assembler::NonZero, frame.addressOfDescriptor(),
+  masm.branchTestPtr(Assembler::NonZero, frame.addressOfDescriptor(),
                     Imm32(FrameDescriptor::HasInlinedICScript), &inlined);
   masm.loadJitScript(scratch1, scratch2);
   masm.computeEffectiveAddress(Address(scratch2, JitScript::offsetOfICScript()),
@@ -5925,11 +5942,17 @@ void BaselineInterpreterCodeGen::emitGetTableSwitchIndex(ValueOperand val,
   Address lowAddr(pcReg, sizeof(jsbytecode) + TableSwitchOpLowOffset);
   Address highAddr(pcReg, sizeof(jsbytecode) + TableSwitchOpHighOffset);
 
+#ifdef JS_CODEGEN_SPARC64
+  masm.loadLittleEndian(Address(pcReg, highAddr.offset), scratch2, 4);
+  masm.branch32(Assembler::LessThan, scratch2, dest, &jumpToDefault);
+  masm.loadLittleEndian(Address(pcReg, lowAddr.offset), scratch2, 4);
+#else
   // Jump to default if val > high.
   masm.branch32(Assembler::LessThan, highAddr, dest, &jumpToDefault);
 
   // Jump to default if val < low.
   masm.load32(lowAddr, scratch2);
+#endif
   masm.branch32(Assembler::GreaterThan, scratch2, dest, &jumpToDefault);
 
   // index := val - low.
@@ -6648,7 +6671,7 @@ bool BaselineCompilerCodeGen::emitGeneratorResumePrologue() {
   // Keep the resume path as the fall-through and let the initial call take the
   // branch.
   Label notResume;
-  masm.branchTest32(Assembler::Zero, frame.addressOfDescriptor(),
+  masm.branchTestPtr(Assembler::Zero, frame.addressOfDescriptor(),
                     Imm32(FrameDescriptor::IsResumingGenerator), &notResume);
   if (!emitGeneratorResumePrologueBody()) {
     return false;
@@ -6661,7 +6684,7 @@ template <>
 bool BaselineInterpreterCodeGen::emitGeneratorResumePrologue() {
   // The interpreter's prologue is shared by all scripts, so almost no frame
   // entering here is resuming. Keep the body out of line.
-  masm.branchTest32(Assembler::NonZero, frame.addressOfDescriptor(),
+  masm.branchTestPtr(Assembler::NonZero, frame.addressOfDescriptor(),
                     Imm32(FrameDescriptor::IsResumingGenerator),
                     handler.generatorResumePrologueLabel());
   return true;

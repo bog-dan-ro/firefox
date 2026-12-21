@@ -324,9 +324,17 @@ static_assert(
     "ValueObjectOrNullBit must be consistent with object and null tags");
 
 constexpr uint64_t IsValidUserModePointer(uint64_t bits) {
-  // All 64-bit platforms that we support actually have a 48-bit address space
+#  if defined(__linux__) && defined(__sparc__) && defined(__arch64__)
+  // Linux/sparc64 can put malloc allocations above the virtual address
+  // hole. Private slots hold all the bits of the original pointer. They
+  // must still fit in the double range and never overlap a value tag.
+  // Pointers to GC things have separate, stricter payload constraints.
+  return ((bits >> 52) == 0 || (bits >> 52) == 0xfff) && ValueIsDouble(bits);
+#  else
+  // Other supported platforms have a 48-bit address space
   // for user-mode pointers, with the top 16 bits all set to zero.
   return (bits & 0xFFFF'0000'0000'0000) == 0;
+#  endif
 }
 
 #endif /* JS_PUNBOX64 */
