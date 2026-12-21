@@ -982,15 +982,41 @@ function updateGlobalBuffer(buf) {
   Module['buffer'] = buffer = buf;
 }
 
+// The generated glue indexes multi-byte heap views as little-endian.
+// Keep its byte-order check and use explicit accessors on big-endian hosts.
+const nativeLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] == 1;
+function heapView(Type, scalar) {
+  const view = new Type(buffer);
+  if (nativeLittleEndian) return view;
+  const bytes = new DataView(buffer);
+  const size = Type.BYTES_PER_ELEMENT;
+  return new Proxy(view, {
+    get(target, key) {
+      if (typeof key === 'string' && String(key >>> 0) === key && key < target.length) {
+        return bytes['get' + scalar](key * size, true);
+      }
+      return target[key];
+    },
+    set(target, key, value) {
+      if (typeof key === 'string' && String(key >>> 0) === key && key < target.length) {
+        bytes['set' + scalar](key * size, value, true);
+      } else {
+        target[key] = value;
+      }
+      return true;
+    }
+  });
+}
+
 function updateGlobalBufferViews() {
   Module['HEAP8'] = HEAP8 = new Int8Array(buffer);
-  Module['HEAP16'] = HEAP16 = new Int16Array(buffer);
-  Module['HEAP32'] = HEAP32 = new Int32Array(buffer);
+  Module['HEAP16'] = HEAP16 = heapView(Int16Array, 'Int16');
+  Module['HEAP32'] = HEAP32 = heapView(Int32Array, 'Int32');
   Module['HEAPU8'] = HEAPU8 = new Uint8Array(buffer);
-  Module['HEAPU16'] = HEAPU16 = new Uint16Array(buffer);
-  Module['HEAPU32'] = HEAPU32 = new Uint32Array(buffer);
-  Module['HEAPF32'] = HEAPF32 = new Float32Array(buffer);
-  Module['HEAPF64'] = HEAPF64 = new Float64Array(buffer);
+  Module['HEAPU16'] = HEAPU16 = heapView(Uint16Array, 'Uint16');
+  Module['HEAPU32'] = HEAPU32 = heapView(Uint32Array, 'Uint32');
+  Module['HEAPF32'] = HEAPF32 = heapView(Float32Array, 'Float32');
+  Module['HEAPF64'] = HEAPF64 = heapView(Float64Array, 'Float64');
 }
 
 var STATIC_BASE, STATICTOP, staticSealed; // static area

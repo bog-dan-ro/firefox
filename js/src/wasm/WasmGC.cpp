@@ -496,6 +496,18 @@ bool wasm::IsPlausibleStackMapKey(const uint8_t* base,
     return true;
   }
 
+#  elif defined(JS_CODEGEN_SPARC64)
+  if ((uintptr_t(nextPC) & 3) != 0) {
+    return false;
+  }
+  // The return PC follows both the call or jmpl and its delay slot.
+  if (stackmapOffset >= 8) {
+    uint32_t call = reinterpret_cast<const uint32_t*>(nextPC)[-2];
+    if ((call >> 30) == 1 || (call & 0xfff80000) == 0x9fc00000) {
+      return true;
+    }
+  }
+
 #  elif defined(JS_CODEGEN_RISCV64)
   if ((uintptr_t(nextPC) & 3) != 0) {
     return false;  // misaligned

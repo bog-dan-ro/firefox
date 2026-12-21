@@ -74,8 +74,8 @@ uint32_t wasm::ObservedCPUFeatures() {
     ARM64 = 0x6,
     LOONG64 = 0x7,
     RISCV64 = 0x8,
-
     SPARC_V9 = 0x9,
+
     LAST = SPARC_V9,
     ARCH_BITS = 4
   };
@@ -106,7 +106,7 @@ uint32_t wasm::ObservedCPUFeatures() {
   MOZ_ASSERT(jit::GetRISCV64Flags() <= (UINT32_MAX >> ARCH_BITS));
   return RISCV64 | (jit::GetRISCV64Flags() << ARCH_BITS);
 #elif defined(JS_CODEGEN_SPARC64)
-  return SPARC_V9;
+  return SPARC_V9 | (uint32_t(jit::sparc64::HasVIS()) << ARCH_BITS);
 #elif defined(JS_CODEGEN_NONE)
   return 0;
 #else

@@ -307,10 +307,10 @@ assertErrorMessage(() => {
     `)),
   );
   const a = wasmComponentCoreInstanceExports(i, 0);
-  const mem = new Int32Array(a.mem.buffer);
-  assertEq(mem[0], 0);           // A saw counter == 0
-  assertEq(mem[1], 2);           // B saw counter == 2 (byte 4)
-  assertEq(mem[2], 1);           // C saw counter == 1 (byte 8)
+  const mem = new DataView(a.mem.buffer);
+  assertEq(mem.getInt32(0, true), 0);  // A saw counter == 0
+  assertEq(mem.getInt32(4, true), 2);  // B saw counter == 2 (byte 4)
+  assertEq(mem.getInt32(8, true), 1);  // C saw counter == 1 (byte 8)
   assertEq(a.counter.value, 3);  // A, B and C each incremented the shared counter
 }
 

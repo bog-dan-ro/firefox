@@ -261,12 +261,21 @@ void MacroAssembler::add64(Imm64 imm, Register64 dest) {
   ma_add64(dest.reg, dest.reg, imm);
 }
 
+// SPARC generates an all-ones NaN significand on invalid operations.
+// Wasm arithmetic on canonical inputs must produce a canonical NaN.
+// Leave all moves, reinterpretations and sign operations bit-exact.
 void MacroAssembler::addDouble(FloatRegister src, FloatRegister dest) {
   fadd_d(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeDoubleNaN(dest);
+  }
 }
 
 void MacroAssembler::addFloat32(FloatRegister src, FloatRegister dest) {
   fadd_s(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeFloatNaN(dest);
+  }
 }
 void MacroAssembler::addPtr(Register src, Register dest) {
   add(dest, dest, src);
@@ -1501,10 +1510,16 @@ void MacroAssembler::decBranchPtr(Condition cond, Register lhs, Imm32 rhs,
 }
 void MacroAssembler::divFloat32(FloatRegister src, FloatRegister dest) {
   fdiv_s(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeFloatNaN(dest);
+  }
 }
 
 void MacroAssembler::divDouble(FloatRegister src, FloatRegister dest) {
   fdiv_d(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeDoubleNaN(dest);
+  }
 }
 void MacroAssembler::fallibleUnboxPtr(const ValueOperand& src, Register dest,
                                       JSValueType type, Label* fail) {
@@ -1773,6 +1788,9 @@ void MacroAssembler::mulBy3(Register src, Register dest) {
 }
 void MacroAssembler::mulDouble(FloatRegister src, FloatRegister dest) {
   fmul_d(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeDoubleNaN(dest);
+  }
 }
 void MacroAssembler::mulDoublePtr(ImmPtr imm, Register temp,
                                   FloatRegister dest) {
@@ -1785,6 +1803,9 @@ void MacroAssembler::mulDoublePtr(ImmPtr imm, Register temp,
 }
 void MacroAssembler::mulFloat32(FloatRegister src, FloatRegister dest) {
   fmul_s(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeFloatNaN(dest);
+  }
 }
 void MacroAssembler::mul64(const Register64& rhs, const Register64& srcDest) {
   mul(srcDest.reg, srcDest.reg, rhs.reg);
@@ -2094,9 +2115,15 @@ void MacroAssembler::spectreZeroRegister(Condition cond, Register scratch,
 }
 void MacroAssembler::sqrtDouble(FloatRegister src, FloatRegister dest) {
   fsqrt_d(dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeDoubleNaN(dest);
+  }
 }
 void MacroAssembler::sqrtFloat32(FloatRegister src, FloatRegister dest) {
   fsqrt_s(dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeFloatNaN(dest);
+  }
 }
 
 FaultingCodeRange MacroAssembler::storeFloat16(FloatRegister src,
@@ -2152,10 +2179,16 @@ void MacroAssembler::sub64(Imm64 imm, Register64 dest) {
 
 void MacroAssembler::subDouble(FloatRegister src, FloatRegister dest) {
   fsub_d(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeDoubleNaN(dest);
+  }
 }
 
 void MacroAssembler::subFloat32(FloatRegister src, FloatRegister dest) {
   fsub_s(dest, dest, src);
+  if (!maybeRuntime_) {
+    canonicalizeFloatNaN(dest);
+  }
 }
 
 void MacroAssembler::subPtr(Register src, const Address& dest) {

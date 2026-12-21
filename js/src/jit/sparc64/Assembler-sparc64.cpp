@@ -114,6 +114,18 @@ void Assembler::loadImmediate(Register rd, int64_t value) {
   }
 }
 
+// Wasm also unlinks a copy of the code in the serialization stream.
+// In that buffer the first instruction may start at any byte offset.
+static void PatchPointer(uint8_t* dest, uintptr_t target,
+                         const PatchedImmPtr* expected = nullptr) {
+  Instruction words[Assembler::PointerSize / sizeof(Instruction)];
+  memcpy(words, dest, sizeof(words));
+  MOZ_ASSERT(!expected || Assembler::ExtractLoad64Value(words) ==
+                              uintptr_t(expected->value));
+  Assembler::UpdateLoad64Value(words, target);
+  memcpy(dest, words, sizeof(words));
+}
+
 void Assembler::Bind(uint8_t* rawCode, const CodeLabel& label) {
   if (!label.patchAt().bound()) {
     return;
@@ -125,7 +137,7 @@ void Assembler::Bind(uint8_t* rawCode, const CodeLabel& label) {
   } else {
     MOZ_ASSERT(label.linkMode() == CodeLabel::MoveImmediate ||
                label.linkMode() == CodeLabel::JumpImmediate);
-    UpdateLoad64Value(reinterpret_cast<Instruction*>(dest), uintptr_t(target));
+    PatchPointer(dest, uintptr_t(target));
   }
 }
 
@@ -181,9 +193,7 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel at, ImmPtr value,
 void Assembler::PatchDataWithValueCheck(CodeLocationLabel at,
                                         PatchedImmPtr value,
                                         PatchedImmPtr expected) {
-  auto* words = reinterpret_cast<Instruction*>(at.raw());
-  MOZ_ASSERT(ExtractLoad64Value(words) == uint64_t(expected.value));
-  UpdateLoad64Value(words, uint64_t(value.value));
+  PatchPointer(at.raw(), uintptr_t(value.value), &expected);
 }
 
 Assembler::Condition Assembler::InvertCondition(Condition cond) {

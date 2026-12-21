@@ -28,12 +28,17 @@ for (let ty of ['f32', 'f64']) {
             )
             (data (i32.const 128) "\\00\\01"))`));
         const instance = new WebAssembly.Instance(module);
-        const arr = new (ty == 'f32' ? Float32Array : Float64Array)(instance.exports.memory.buffer);
+        const view = new DataView(instance.exports.memory.buffer);
+        const size = ty == 'f32' ? 4 : 8;
+        const type = ty == 'f32' ? 'Float32' : 'Float64';
         for (let [a, b] of cross(
             [0, 1, -1e100, Infinity, -Infinity, 1e100, -1e-10, 1/-Infinity, NaN]
         )) {
-            arr[0] = a; arr[1] = b;
-            assertEq(instance.exports.test(), floatOps[op](arr[0], arr[1]))
+            view['set' + type](0, a, true);
+            view['set' + type](size, b, true);
+            const left = view['get' + type](0, true);
+            const right = view['get' + type](size, true);
+            assertEq(instance.exports.test(), floatOps[op](left, right));
         }
     }
 }
@@ -65,15 +70,19 @@ for (let [ty, signed] of [['i32', true], ['i32', false], ['i64', true], ['i64', 
             )
             (data (i32.const 128) "\\00\\01"))`));
         const instance = new WebAssembly.Instance(module);
-        const arr = new (ty == 'i32' ? (signed ? Int32Array : Uint32Array) :
-                                       (signed ? BigInt64Array : BigUint64Array))
-                        (instance.exports.memory.buffer);
+        const view = new DataView(instance.exports.memory.buffer);
+        const size = ty == 'i32' ? 4 : 8;
+        const type = ty == 'i32' ? (signed ? 'Int32' : 'Uint32') :
+                                  (signed ? 'BigInt64' : 'BigUint64');
         const c = ty == 'i32' ? (a => a|0) : BigInt;
         for (let [a, b] of cross(
             [c(0), ~c(0), c(1), ~c(1), c(1) << c(8), ~c(1) << c(12)]
         )) {
-            arr[0] = a; arr[1] = b;
-            assertEq(instance.exports.test(), intOps[op](arr[0], arr[1]))
+            view['set' + type](0, a, true);
+            view['set' + type](size, b, true);
+            const left = view['get' + type](0, true);
+            const right = view['get' + type](size, true);
+            assertEq(instance.exports.test(), intOps[op](left, right));
         }
     }
 }

@@ -343,10 +343,10 @@ void BaseCompiler::boundsCheckBelow4GBAccess(uint32_t memoryIndex,
                                              RegI32 ptr, Label* ok) {
   // If the memory's max size is known to be smaller than 64K pages exactly,
   // we can use a 32-bit check and avoid extension and wrapping.
-  masm.wasmBoundsCheck32(Assembler::Below, ptr,
-                         Address(instance, instanceOffsetOfBoundsCheckLimit(
-                                               memoryIndex, byteSize)),
-                         ok);
+  uint32_t offset = instanceOffsetOfBoundsCheckLimit(memoryIndex, byteSize);
+  masm.wasmBoundsCheck32(
+      Assembler::Below, ptr,
+      Address(instance, offset + LowWordOffset<uintptr_t>), ok);
 }
 
 void BaseCompiler::boundsCheck4GBOrLargerAccess(uint32_t memoryIndex,
@@ -570,7 +570,7 @@ static void MaybeAddDebugStackMapForTrapOOB(BaseCompiler* bc,
   }
 }
 
-#if !defined(JS_64BIT) && !defined(JS_CODEGEN_NONE)
+#if (!defined(JS_64BIT) && !defined(JS_CODEGEN_NONE)) || defined(JS_CODEGEN_SPARC64)
 // The same for a pair of offsets.
 static void MaybeAddDebugStackMapPairForTrapOOB(BaseCompiler* bc,
                                                 FaultingCodeRangePair fcrp) {
@@ -693,7 +693,14 @@ void BaseCompiler::executeLoad(MemoryAccessDesc* access, RegPtr instance,
     fcr = masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
   }
   MaybeAddDebugStackMapForTrapOOB(this, fcr);
-#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
+#elif defined(JS_CODEGEN_SPARC64)
+  MOZ_ASSERT(temp.isInvalid());
+  AnyRegister value = dest.tag == AnyReg::I64
+                          ? AnyRegister(dest.i64().reg)
+                          : dest.any();
+  auto ranges = masm.wasmLoadWithAlignment(*access, memoryBase, ptr, value, zeroExtend);
+  MaybeAddDebugStackMapPairForTrapOOB(this, ranges);
+#elif defined(JS_CODEGEN_RISCV64)
   MOZ_ASSERT(temp.isInvalid());
   FaultingCodeRange fcr;
   if (dest.tag == AnyReg::I64) {
@@ -852,7 +859,14 @@ void BaseCompiler::executeStore(MemoryAccessDesc* access, RegPtr instance,
     fcr = masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
   }
   MaybeAddDebugStackMapForTrapOOB(this, fcr);
-#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
+#elif defined(JS_CODEGEN_SPARC64)
+  MOZ_ASSERT(temp.isInvalid());
+  AnyRegister value = src.tag == AnyReg::I64
+                          ? AnyRegister(src.i64().reg)
+                          : src.any();
+  auto ranges = masm.wasmStoreWithAlignment(*access, value, memoryBase, ptr, zeroExtend);
+  MaybeAddDebugStackMapPairForTrapOOB(this, ranges);
+#elif defined(JS_CODEGEN_RISCV64)
   MOZ_ASSERT(temp.isInvalid());
   FaultingCodeRange fcr;
   if (access->type() == Scalar::Int64) {

@@ -27,6 +27,17 @@ BEGIN_TEST(testJitSparc64_PatchPointer) {
       Instruction reference[std::size(insns)];
       Assembler::WriteLiPtrInstructions(reference, dest, value);
       CHECK(!memcmp(insns, reference, sizeof(insns)));
+
+      // wasm::StaticallyUnlink operates on an unaligned byte buffer.
+      alignas(4) uint8_t bytes[sizeof(insns) + 4] = {};
+      for (size_t i = 0; i < alignof(Instruction); ++i) {
+        memcpy(bytes + i, insns, sizeof(insns));
+        Assembler::PatchDataWithValueCheck(
+            CodeLocationLabel(bytes + i), PatchedImmPtr(nullptr),
+            PatchedImmPtr(reinterpret_cast<void*>(value)));
+        Assembler::WriteLiPtrInstructions(reference, dest, 0);
+        CHECK(!memcmp(bytes + i, reference, sizeof(insns)));
+      }
     }
   }
   return true;

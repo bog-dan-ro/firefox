@@ -53,15 +53,15 @@ let ins = wasmEvalText(`(module
 )`, {"": {mem,}});
 
 function check(off, count, value) {
-    const arr = new Int32Array(mem.buffer);
+    const view = new DataView(mem.buffer);
     for (let i = 0; i < count; i++) {
-        assertEq(arr[(off >> 2) + i], value);
+        assertEq(view.getInt32(off + i * 4, true), value);
     }
 }
 function fill(off, count, value) {
-    const arr = new Int32Array(mem.buffer);
+    const view = new DataView(mem.buffer);
     for (let i = 0; i < count; i++) {
-        arr[i] = value;
+        view.setInt32(off + i * 4, value, true);
     }
 }
 

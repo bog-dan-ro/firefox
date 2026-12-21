@@ -243,7 +243,8 @@ class ABIResultIter {
 extern bool GenerateBuiltinThunk(jit::MacroAssembler& masm,
                                  jit::ABIFunctionType abiType,
                                  bool switchToMainStack, ExitReason exitReason,
-                                 void* funcPtr, CallableOffsets* offsets);
+                                 void* funcPtr, CallableOffsets* offsets,
+                                 uint32_t signedArgs = 0);
 
 extern bool GenerateStubs(const CodeMetadata& codeMeta,
                           const FuncImportVector& imports,

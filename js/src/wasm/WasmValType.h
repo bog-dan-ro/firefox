@@ -28,48 +28,35 @@ namespace js {
 namespace wasm {
 
 // A PackedTypeCode represents any value type.
-union PackedTypeCode {
+class PackedTypeCode {
  public:
   using PackedRepr = uint64_t;
 
  private:
   static constexpr size_t NullableBits = 1;
   static constexpr size_t TypeCodeBits = 8;
+  static constexpr size_t TypeDefShift = NullableBits + TypeCodeBits;
+#ifdef JS_CODEGEN_SPARC64
+  // Linux can put malloc allocations in either half of the 53-bit VA.
+  static constexpr size_t TypeDefBits = 53;
+#else
   static constexpr size_t TypeDefBits = 48;
-  static constexpr size_t PointerTagBits = 2;
-  static constexpr size_t UnusedBits = 5;
+#endif
+  static constexpr PackedRepr TypeDefMask = (PackedRepr(1) << TypeDefBits) - 1;
 
-  static_assert(NullableBits + TypeCodeBits + TypeDefBits + PointerTagBits +
-                        UnusedBits ==
-                    (sizeof(PackedRepr) * 8),
-                "enough bits");
+  // ResultType and BlockType shift this representation two bits left
+  // before tagging it. Keep the two high bits clear on either byte order,
+  // independent of the compiler's bit-field allocation direction.
+  static_assert(TypeDefBits + TypeDefShift + 2 <= sizeof(PackedRepr) * 8);
 
   PackedRepr bits_;
-  struct {
-    PackedRepr nullable_ : NullableBits;
-    PackedRepr typeCode_ : TypeCodeBits;
-    // A pointer to the TypeDef this type references. We use 48-bits for this,
-    // and rely on system memory allocators not allocating outside of this
-    // range. This is also assumed by JS::Value, and so should be safe here.
-    PackedRepr typeDef_ : TypeDefBits;
-    // Reserve the bottom two bits for use as a tagging scheme for BlockType
-    // and ResultType, which can encode a ValType inside themselves in special
-    // cases.
-    PackedRepr pointerTag_ : PointerTagBits;
-    // The remaining bits are unused, but still need to be explicitly
-    // initialized to zero.
-    PackedRepr unused_ : UnusedBits;
-  };
 
   explicit constexpr PackedTypeCode(PackedRepr bits) : bits_(bits) {}
 
   constexpr PackedTypeCode(PackedRepr nullable, PackedRepr typeCode,
                            PackedRepr typeDef)
-      : nullable_(nullable),
-        typeCode_(typeCode),
-        typeDef_(typeDef),
-        pointerTag_(0),
-        unused_(0) {}
+      : bits_(nullable | (typeCode << NullableBits) |
+              ((typeDef & TypeDefMask) << TypeDefShift)) {}
 
  public:
   PackedTypeCode() = default;
@@ -90,15 +77,9 @@ union PackedTypeCode {
     MOZ_ASSERT_IF(tc != AbstractTypeRefCode, typeDef == nullptr);
     MOZ_ASSERT_IF(tc == AbstractTypeRefCode, typeDef != nullptr);
     auto tydef = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(typeDef));
-#if defined(JS_64BIT) && defined(DEBUG)
-    // Double check that `typeDef` only has 48 significant bits, with the top
-    // 16 being zero.  This is necessary since we will only store the lowest
-    // 48 bits of it, as noted above.  There's no equivalent check on 32 bit
-    // targets since we can store the whole pointer.
-    static_assert(sizeof(int64_t) == sizeof(uintptr_t));
-    MOZ_ASSERT((tydef >> TypeDefBits) == 0);
-#endif
-    return PackedTypeCode{isNullable, PackedRepr(tc), tydef};
+    PackedTypeCode result{isNullable, PackedRepr(tc), tydef};
+    MOZ_ASSERT(result.typeDef() == typeDef);
+    return result;
   }
 
   static constexpr PackedTypeCode pack(TypeCode tc, bool nullable) {
@@ -109,13 +90,13 @@ union PackedTypeCode {
 
   static constexpr PackedTypeCode pack(TypeCode tc) { return pack(tc, false); }
 
-  constexpr bool isValid() const { return typeCode_ != NoTypeCode; }
+  constexpr bool isValid() const { return ((bits_ >> NullableBits) & NoTypeCode) != NoTypeCode; }
 
   PackedRepr bits() const { return bits_; }
 
   constexpr TypeCode typeCode() const {
     MOZ_ASSERT(isValid());
-    return TypeCode(typeCode_);
+    return TypeCode((bits_ >> NullableBits) & NoTypeCode);
   }
 
   // Return the TypeCode, but return AbstractReferenceTypeCode for any reference
@@ -146,22 +127,22 @@ union PackedTypeCode {
 
   const TypeDef* typeDef() const {
     MOZ_ASSERT(isValid());
-    // On a 64-bit target, this reconstitutes the pointer by zero-extending
-    // the lowest TypeDefBits bits of `typeDef_`.  On a 32-bit target, the
-    // pointer is stored exactly in the lowest 32 bits of `typeDef_`.
-    return (const TypeDef*)(uintptr_t)typeDef_;
+    PackedRepr bits = (bits_ >> TypeDefShift) & TypeDefMask;
+#ifdef JS_CODEGEN_SPARC64
+    constexpr unsigned shift = 64 - TypeDefBits;
+    bits = int64_t(bits << shift) >> shift;
+#endif
+    return reinterpret_cast<const TypeDef*>(uintptr_t(bits));
   }
 
   bool isNullable() const {
     MOZ_ASSERT(isValid());
-    return bool(nullable_);
+    return bits_ & 1;
   }
 
   PackedTypeCode withIsNullable(bool nullable) const {
     MOZ_ASSERT(isRefType());
-    PackedTypeCode mutated = *this;
-    mutated.nullable_ = (PackedRepr)nullable;
-    return mutated;
+    return PackedTypeCode((bits_ & ~PackedRepr(1)) | PackedRepr(nullable));
   }
 
   bool operator==(const PackedTypeCode& rhs) const {
@@ -270,7 +251,11 @@ union IsoEqualsTypeCode {
 
   static constexpr size_t NullableBits = 1;
   static constexpr size_t TypeCodeBits = 8;
+#ifdef JS_CODEGEN_SPARC64
+  static constexpr size_t TypeRefBits = 53;
+#else
   static constexpr size_t TypeRefBits = 48;
+#endif
 
   PackedRepr bits;
   struct {

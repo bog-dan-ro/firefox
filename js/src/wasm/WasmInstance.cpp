@@ -16,8 +16,10 @@
 
 #include "mozilla/CheckedInt.h"
 #include "mozilla/DebugOnly.h"
+#include "mozilla/EndianUtils.h"
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 #include "builtin/Math.h"
@@ -235,6 +237,18 @@ static bool UnpackResults(JSContext* cx, const ValTypeVector& resultTypes,
     }
 #endif
     char* loc = stackResultsArea.value() + result.stackOffset();
+    if constexpr (LowWordOffset<uintptr_t> != 0) {
+      if (result.type().kind() == ValType::I32) {
+        // Wasm stack results use a whole sign-extended GPR slot.
+        int32_t value;
+        if (!ToWebAssemblyValue(cx, rval, result.type(), &value, false)) {
+          return false;
+        }
+        intptr_t extended = value;
+        memcpy(loc, &extended, sizeof(extended));
+        continue;
+      }
+    }
     if (!ToWebAssemblyValue(cx, rval, result.type(), loc, result_size == 8)) {
       return false;
     }
@@ -1571,8 +1585,27 @@ static bool ArrayCopyFromData(JSContext* cx, Handle<WasmArrayObject*> arrayObj,
   // `size_t` is safe even on a 32-bit target.
   if (numElements != 0) {
     MOZ_RELEASE_ASSERT(seg);
-    memcpy(&arrayObj->data_[dstByteOffset], &seg->bytes[segByteOffset],
-           size_t(numBytesToCopy.value()));
+    auto* dest = &arrayObj->data_[dstByteOffset];
+    const auto* src = &seg->bytes[segByteOffset];
+    // Data segments store scalars in little-endian order. GC array
+    // elements use the native representation, including packed i16.
+    if constexpr (std::endian::native == std::endian::big) {
+      switch (elemSize) {
+        case 2:
+          mozilla::NativeEndian::copyAndSwapFromLittleEndian(
+              reinterpret_cast<uint16_t*>(dest), src, numElements);
+          return true;
+        case 4:
+          mozilla::NativeEndian::copyAndSwapFromLittleEndian(
+              reinterpret_cast<uint32_t*>(dest), src, numElements);
+          return true;
+        case 8:
+          mozilla::NativeEndian::copyAndSwapFromLittleEndian(
+              reinterpret_cast<uint64_t*>(dest), src, numElements);
+          return true;
+      }
+    }
+    memcpy(dest, src, size_t(numBytesToCopy.value()));
   }
 
   return true;
@@ -3642,6 +3675,9 @@ bool wasm::ResultsToJSValue(JSContext* cx, ResultType type,
     const ABIResult& result = iter.cur();
     if (result.onStack()) {
       char* loc = stackResultsLoc.value() + result.stackOffset();
+      if (result.type().kind() == ValType::I32) {
+        loc += LowWordOffset<uintptr_t>;
+      }
       if (!ToJSValue<DebugCodegenVal>(cx, loc, result.type(), &tmp, level)) {
         return false;
       }

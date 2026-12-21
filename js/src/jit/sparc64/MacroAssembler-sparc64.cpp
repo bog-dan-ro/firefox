@@ -24,6 +24,7 @@
 #include "util/PortableMath.h"
 #include "vm/JitActivation.h"  // jit::JitActivation
 #include "vm/JSContext.h"
+#include "wasm/WasmBuiltins.h"
 #include "wasm/WasmStubs.h"
 
 #include "jit/MacroAssembler-inl.h"
@@ -1816,6 +1817,13 @@ CodeOffset MacroAssembler::call(Register reg) {
 CodeOffset MacroAssembler::call(wasm::SymbolicAddress imm) {
   UseScratchRegisterScope temps(this);
   movePtr(imm, CallReg);
+  if (wasm::NeedsBuiltinThunk(imm)) {
+    // The generated thunk receives the wasm ABI and calls C++ itself.
+    pendingNativeCall_ = false;
+  } else if (!pendingNativeCall_) {
+    callNative(CallReg);
+    return CodeOffset(currentOffset());
+  }
   return call(CallReg);
 }
 
@@ -2389,8 +2397,7 @@ void MacroAssembler::callWithABIPre(uint32_t* stackAdjust, bool callFromWasm) {
   }
 
   assertStackAlignment(ABIStackAlignment);
-  MOZ_ASSERT(!pendingNativeCall_);
-  pendingNativeCall_ = true;
+  prepareNativeCall();
 }
 
 void MacroAssembler::callWithABIPost(uint32_t stackAdjust, ABIType result) {
@@ -2928,7 +2935,8 @@ void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
 void MacroAssembler::patchFarJump(uint8_t* farJump, uint8_t* target) {
   intptr_t distance = intptr_t(target) - intptr_t(farJump);
   MOZ_RELEASE_ASSERT(is_int32(distance));
-  reinterpret_cast<Instruction*>(farJump)[4] = int32_t(distance);
+  int32_t disp = int32_t(distance);
+  memcpy(farJump + 4 * kInstrSize, &disp, sizeof(disp));
 }
 
 void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
@@ -3481,7 +3489,8 @@ void MacroAssembler::wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access,
 void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
                                        Register boundsCheckLimit,
                                        Label* label) {
-  ma_b(index, boundsCheckLimit, label, cond, ShortJump);
+  cmp(index, boundsCheckLimit);
+  branchCC(cond, label, false);
 }
 
 void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
@@ -3489,7 +3498,7 @@ void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
   UseScratchRegisterScope temps(this);
   Register scratch2 = temps.Acquire();
   load32(boundsCheckLimit, scratch2);
-  ma_b(index, scratch2, label, cond, ShortJump);
+  wasmBoundsCheck32(cond, index, scratch2, label);
 }
 
 void MacroAssembler::wasmBoundsCheck64(Condition cond, Register64 index,
@@ -3612,27 +3621,27 @@ FaultingCodeRange MacroAssembler::wasmLoad(const wasm::MemoryAccessDesc& access,
                                            Register memoryBase, Register ptr,
                                            AnyRegister output,
                                            wasm::ZeroExtendIndex zeroExtend) {
-  return wasmLoadImpl(access, memoryBase, ptr, output, zeroExtend);
+  return wasmLoadWithAlignment(access, memoryBase, ptr, output, zeroExtend).first;
 }
 
 FaultingCodeRange MacroAssembler::wasmLoadI64(
     const wasm::MemoryAccessDesc& access, Register memoryBase, Register ptr,
     Register64 output, wasm::ZeroExtendIndex zeroExtend) {
-  return wasmLoadImpl(access, memoryBase, ptr, AnyRegister(output.reg),
-                      zeroExtend);
+  return wasmLoadWithAlignment(access, memoryBase, ptr, AnyRegister(output.reg),
+                      zeroExtend).first;
 }
 
 FaultingCodeRange MacroAssembler::wasmStore(
     const wasm::MemoryAccessDesc& access, AnyRegister value,
     Register memoryBase, Register ptr, wasm::ZeroExtendIndex zeroExtend) {
-  return wasmStoreImpl(access, value, memoryBase, ptr, zeroExtend);
+  return wasmStoreWithAlignment(access, value, memoryBase, ptr, zeroExtend).first;
 }
 
 FaultingCodeRange MacroAssembler::wasmStoreI64(
     const wasm::MemoryAccessDesc& access, Register64 value, Register memoryBase,
     Register ptr, wasm::ZeroExtendIndex zeroExtend) {
-  return wasmStoreImpl(access, AnyRegister(value.reg), memoryBase, ptr,
-                       zeroExtend);
+  return wasmStoreWithAlignment(access, AnyRegister(value.reg), memoryBase, ptr,
+                       zeroExtend).first;
 }
 
 void MacroAssemblerSparc64::Clear_if_nan_d(Register rd, FloatRegister fs) {
@@ -4840,14 +4849,14 @@ void MacroAssemblerSparc64::Dror(Register rd, Register rs, Register rt) {
   or_(rd, scratch, rd);
 }
 
-FaultingCodeRange MacroAssemblerSparc64::wasmLoadImpl(
+wasm::FaultingCodeRangePair MacroAssemblerSparc64::wasmLoadWithAlignment(
     const wasm::MemoryAccessDesc& access, Register memoryBase, Register ptr,
     AnyRegister output, wasm::ZeroExtendIndex zeroExtend) {
   BaseIndex address(memoryBase, ptr, TimesOne, access.offset32());
   return wasmLoadImpl(access, address, output, zeroExtend);
 }
 
-FaultingCodeRange MacroAssemblerSparc64::wasmLoadImpl(
+wasm::FaultingCodeRangePair MacroAssemblerSparc64::wasmLoadImpl(
     const wasm::MemoryAccessDesc& access, const BaseIndex& address,
     AnyRegister output, wasm::ZeroExtendIndex zeroExtend) {
   access.assertOffsetInGuardPages();
@@ -4857,53 +4866,39 @@ FaultingCodeRange MacroAssemblerSparc64::wasmLoadImpl(
 
   asMasm().memoryBarrierBefore(access.sync());
 
-  FaultingCodeRange fcr;
-  switch (access.type()) {
-    case Scalar::Int8:
-      fcr = ma_load(output.gpr(), addr, SizeByte, SignExtend);
-      break;
-    case Scalar::Uint8:
-      fcr = ma_load(output.gpr(), addr, SizeByte, ZeroExtend);
-      break;
-    case Scalar::Int16:
-      fcr = ma_load(output.gpr(), addr, SizeHalfWord, SignExtend);
-      break;
-    case Scalar::Uint16:
-      fcr = ma_load(output.gpr(), addr, SizeHalfWord, ZeroExtend);
-      break;
-    case Scalar::Int32:
-      fcr = ma_load(output.gpr(), addr, SizeWord, SignExtend);
-      break;
-    case Scalar::Uint32:
-      fcr = ma_load(output.gpr(), addr, SizeWord, ZeroExtend);
-      break;
-    case Scalar::Int64:
-      fcr = ma_load(output.gpr(), addr, SizeDouble, SignExtend);
-      break;
-    case Scalar::Float32:
-      fcr = ma_loadFloat(output.fpu(), addr);
-      break;
-    case Scalar::Float64:
-      fcr = ma_loadDouble(output.fpu(), addr);
-      break;
-    default:
-      MOZ_CRASH("unexpected array type");
+  const unsigned width = access.byteSize();
+  bool sign = access.type() == Scalar::Int8 ||
+              access.type() == Scalar::Int16 || access.type() == Scalar::Int32;
+  Register bits = output.isFloat() ? temps.Acquire() : output.gpr();
+  FaultingCodeRange fcr, unaligned;
+  if (width == 1) {
+    fcr = ma_load(bits, addr, SizeByte, sign ? SignExtend : ZeroExtend);
+  } else {
+    fcr = asMasm().loadUnaligned(addr, bits, width, sign, true, &unaligned);
   }
-
-  asMasm().appendAndVerify(
-      access, js::wasm::TrapMachineInsnForLoad(access.byteSize()), fcr);
+  asMasm().appendAndVerify(access, wasm::TrapMachineInsnForLoad(width), fcr);
+  if (unaligned.isValid()) {
+    asMasm().appendAndVerify(access, wasm::TrapMachineInsn::Load8, unaligned);
+  }
+  if (output.isFloat()) {
+    if (width == 4) {
+      fmv_w_x(output.fpu(), bits);
+    } else {
+      fmv_d_x(output.fpu(), bits);
+    }
+  }
   asMasm().memoryBarrierAfter(access.sync());
-  return fcr;
+  return {fcr, unaligned};
 }
 
-FaultingCodeRange MacroAssemblerSparc64::wasmStoreImpl(
+wasm::FaultingCodeRangePair MacroAssemblerSparc64::wasmStoreWithAlignment(
     const wasm::MemoryAccessDesc& access, AnyRegister value,
     Register memoryBase, Register ptr, wasm::ZeroExtendIndex zeroExtend) {
   BaseIndex address(memoryBase, ptr, TimesOne, access.offset32());
   return wasmStoreImpl(access, value, address, zeroExtend);
 }
 
-FaultingCodeRange MacroAssemblerSparc64::wasmStoreImpl(
+wasm::FaultingCodeRangePair MacroAssemblerSparc64::wasmStoreImpl(
     const wasm::MemoryAccessDesc& access, AnyRegister value,
     const BaseIndex& address, wasm::ZeroExtendIndex zeroExtend) {
   access.assertOffsetInGuardPages();
@@ -4913,44 +4908,27 @@ FaultingCodeRange MacroAssemblerSparc64::wasmStoreImpl(
 
   asMasm().memoryBarrierBefore(access.sync());
 
-  FaultingCodeRange fcr;
-  switch (access.type()) {
-    case Scalar::Int8:
-      fcr = ma_store(value.gpr(), addr, SizeByte, SignExtend);
-      break;
-    case Scalar::Uint8:
-      fcr = ma_store(value.gpr(), addr, SizeByte, ZeroExtend);
-      break;
-    case Scalar::Int16:
-      fcr = ma_store(value.gpr(), addr, SizeHalfWord, SignExtend);
-      break;
-    case Scalar::Uint16:
-      fcr = ma_store(value.gpr(), addr, SizeHalfWord, ZeroExtend);
-      break;
-    case Scalar::Int32:
-      fcr = ma_store(value.gpr(), addr, SizeWord, SignExtend);
-      break;
-    case Scalar::Uint32:
-      fcr = ma_store(value.gpr(), addr, SizeWord, ZeroExtend);
-      break;
-    case Scalar::Int64:
-      fcr = ma_store(value.gpr(), addr, SizeDouble, SignExtend);
-      break;
-    case Scalar::Float32:
-      fcr = ma_storeFloat(value.fpu(), addr);
-      break;
-    case Scalar::Float64:
-      fcr = ma_storeDouble(value.fpu(), addr);
-      break;
-    default:
-      MOZ_CRASH("unexpected array type");
+  const unsigned width = access.byteSize();
+  Register bits = value.isFloat() ? temps.Acquire() : value.gpr();
+  if (value.isFloat()) {
+    if (width == 4) {
+      fmv_x_w(bits, value.fpu());
+    } else {
+      fmv_x_d(bits, value.fpu());
+    }
   }
-
-  // Only the last emitted instruction is a memory access.
-  asMasm().appendAndVerify(
-      access, js::wasm::TrapMachineInsnForStore(access.byteSize()), fcr);
+  FaultingCodeRange fcr, unaligned;
+  if (width == 1) {
+    fcr = ma_store(bits, addr, SizeByte, ZeroExtend);
+  } else {
+    fcr = asMasm().storeUnaligned(bits, addr, width, true, &unaligned);
+  }
+  asMasm().appendAndVerify(access, wasm::TrapMachineInsnForStore(width), fcr);
+  if (unaligned.isValid()) {
+    asMasm().appendAndVerify(access, wasm::TrapMachineInsn::Store8, unaligned);
+  }
   asMasm().memoryBarrierAfter(access.sync());
-  return fcr;
+  return {fcr, unaligned};
 }
 
 BaseIndex MacroAssemblerSparc64::toBaseIndex(Register base, uint64_t address,

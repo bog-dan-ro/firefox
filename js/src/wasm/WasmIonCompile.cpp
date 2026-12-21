@@ -1481,6 +1481,9 @@ class FunctionCompiler {
             : (Instance::offsetInData(
                   codeMeta().offsetOfMemoryInstanceData(memoryIndex) +
                   offsetof(MemoryInstanceData, boundsCheckLimit)));
+    if (type == MIRType::Int32) {
+      offset += LowWordOffset<uintptr_t>;
+    }
     AliasSet aliases = !codeMeta().memories[memoryIndex].canMovingGrow()
                            ? AliasSet::None()
                            : AliasSet::Load(AliasSet::WasmHeapMeta);
@@ -2135,10 +2138,13 @@ class FunctionCompiler {
                  ? constantI64(int64_t(table.initialLength()))
                  : constantI32(int32_t(table.initialLength()));
     }
-    return loadTableField(tableIndex, offsetof(TableInstanceData, length),
-                          table.addressType() == AddressType::I64
-                              ? MIRType::Int64
-                              : MIRType::Int32);
+    bool is64 = table.addressType() == AddressType::I64;
+    uint32_t offset = offsetof(TableInstanceData, length);
+    if (!is64) {
+      offset += LowWordOffset<uint64_t>;
+    }
+    return loadTableField(tableIndex, offset,
+                          is64 ? MIRType::Int64 : MIRType::Int32);
   }
 
   MDefinition* loadTableElements(uint32_t tableIndex) {
@@ -11514,7 +11520,7 @@ bool js::wasm::IonPlatformSupport() {
 #if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) ||       \
     defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_MIPS64) ||    \
     defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_SPARC64_WASM)
   return true;
 #else
   return false;

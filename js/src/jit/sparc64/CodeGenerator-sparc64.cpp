@@ -1802,6 +1802,9 @@ void CodeGenerator::visitMathD(LMathD* ins) {
     default:
       MOZ_CRASH("unexpected opcode");
   }
+  if (gen->compilingWasm()) {
+    masm.canonicalizeDoubleNaN(output);
+  }
 }
 
 void CodeGenerator::visitMathF(LMathF* ins) {
@@ -1824,6 +1827,9 @@ void CodeGenerator::visitMathF(LMathF* ins) {
       break;
     default:
       MOZ_CRASH("unexpected opcode");
+  }
+  if (gen->compilingWasm()) {
+    masm.canonicalizeFloatNaN(output);
   }
 }
 
@@ -2118,20 +2124,20 @@ void CodeGenerator::visitWasmAtomicBinopHeapForEffect(
 
 void CodeGenerator::visitWasmStackArg(LWasmStackArg* ins) {
   const MWasmStackArg* mir = ins->mir();
+  Address dst(StackPointer, mir->spOffset());
+  // Wasm stack arguments use their natural width at the start of the slot.
+  // A full-width store of an i32 would put its low word four bytes too far.
   if (ins->arg()->isConstant()) {
-    masm.storePtr(ImmWord(ToInt32(ins->arg())),
-                  Address(StackPointer, mir->spOffset()));
+    MOZ_ASSERT(mir->input()->type() == MIRType::Int32);
+    masm.store32(Imm32(ToInt32(ins->arg())), dst);
+  } else if (mir->input()->type() == MIRType::Int32) {
+    masm.store32(ToRegister(ins->arg()), dst);
+  } else if (ins->arg()->isGeneralReg()) {
+    masm.storePtr(ToRegister(ins->arg()), dst);
+  } else if (mir->input()->type() == MIRType::Double) {
+    masm.storeDouble(ToFloatRegister(ins->arg()), dst);
   } else {
-    if (ins->arg()->isGeneralReg()) {
-      masm.storePtr(ToRegister(ins->arg()),
-                    Address(StackPointer, mir->spOffset()));
-    } else if (mir->input()->type() == MIRType::Double) {
-      masm.storeDouble(ToFloatRegister(ins->arg()),
-                       Address(StackPointer, mir->spOffset()));
-    } else {
-      masm.storeFloat32(ToFloatRegister(ins->arg()),
-                        Address(StackPointer, mir->spOffset()));
-    }
+    masm.storeFloat32(ToFloatRegister(ins->arg()), dst);
   }
 }
 

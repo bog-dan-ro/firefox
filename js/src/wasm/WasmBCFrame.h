@@ -897,7 +897,9 @@ class BaseStackFrame final : public BaseStackFrameAllocator {
   }
 
   void loadStackI32(int32_t offset, RegI32 dest) {
-    masm.load32(Address(sp_, stackOffset(offset)), dest);
+    // pushGPR spills a full pointer-sized register for an i32.
+    masm.load32(Address(sp_, stackOffset(offset) + LowWordOffset<uintptr_t>),
+                dest);
   }
 
   void loadStackI64(int32_t offset, RegI64 dest) {
@@ -1087,7 +1089,10 @@ class BaseStackFrame final : public BaseStackFrameAllocator {
     if (StackSizeOfFloat == 4) {
       store32BitsToStack(bits.i32, destHeight, temp);
     } else {
-      store64BitsToStack(uint32_t(bits.i32), destHeight, temp);
+      // Like storeFloat32, put the float at the start of the slot.
+      uint64_t word = uint32_t(bits.i32);
+      store64BitsToStack(word << (8 * LowWordOffset<uint64_t>), destHeight,
+                         temp);
     }
   }
 

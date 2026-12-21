@@ -6,6 +6,7 @@
 
 #include "mozilla/Atomics.h"
 #include "mozilla/Casting.h"
+#include "mozilla/EndianUtils.h"
 #ifdef JS_HAS_INTL_API
 #  include "mozilla/intl/ICU4CLibrary.h"
 #  include "mozilla/intl/Locale.h"
@@ -1297,9 +1298,17 @@ static bool WasmGlobalFromArrayBuffer(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  // Copy the bytes from buffer into a tagged val
+  // Scalar bytes supplied by the spec harness use Wasm byte order.
   wasm::RootedVal val(cx);
-  val.get().initFromRootedLocation(valType, buffer->dataPointer());
+  if (valType.size() == 4) {
+    uint32_t bits = mozilla::LittleEndian::readUint32(buffer->dataPointer());
+    val.get().initFromRootedLocation(valType, &bits);
+  } else if (valType.size() == 8) {
+    uint64_t bits = mozilla::LittleEndian::readUint64(buffer->dataPointer());
+    val.get().initFromRootedLocation(valType, &bits);
+  } else {
+    val.get().initFromRootedLocation(valType, buffer->dataPointer());
+  }
 
   // Create the global object
   RootedObject proto(

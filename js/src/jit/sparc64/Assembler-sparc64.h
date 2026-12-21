@@ -256,6 +256,21 @@ class Assembler : public AssemblerShared {
     emit(format3(2, 0x00, NativeSP.code(), g1.code(),
                  simm13(-StackBias - JitStackReserve)));
   }
+  void prepareNativeCall() {
+    MOZ_ASSERT(!pendingNativeCall_);
+    pendingNativeCall_ = true;
+  }
+  // With no stack arguments the reserved space below the logical stack is
+  // already a complete System V frame. Leave the call link unadjusted.
+  void callNative(Register target) {
+    MOZ_ASSERT(!pendingNativeCall_);
+    emit(format3(2, 0x38, LinkRegister.code(), target.code(), simm13(0)));
+    nop();
+  }
+  void callNative(ImmPtr address) {
+    li_ptr(l7, uintptr_t(address.value));
+    callNative(l7);
+  }
   void enterWindow(int32_t size) {
     MOZ_ASSERT(size >= 176 && !(size & 15));
     emit(format3(2, 0x3c, NativeSP.code(), NativeSP.code(), simm13(-size)));

@@ -342,6 +342,22 @@ set_define("JS_CODEGEN_SPARC64", jit_codegen.sparc64)
 set_define("JS_CODEGEN_X86", jit_codegen.x86)
 set_define("JS_CODEGEN_X64", jit_codegen.x64)
 
+option(
+    "--enable-sparc64-wasm",
+    help="Enable experimental Linux SPARC64 WebAssembly code generation",
+)
+
+
+@depends("--enable-sparc64-wasm", target, jit_codegen)
+def sparc64_wasm(enabled, target, codegen):
+    if enabled:
+        if target.kernel != "Linux" or not codegen.sparc64:
+            die("--enable-sparc64-wasm requires the Linux SPARC64 JIT")
+        return True
+
+
+set_define("JS_SPARC64_WASM", sparc64_wasm)
+
 
 # Hardware shadow stack support
 # =======================================================

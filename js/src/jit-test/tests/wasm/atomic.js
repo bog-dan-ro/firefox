@@ -102,35 +102,31 @@ I64.prototype.toString = function () {
     return "(" + this.high.toString(16) + " " + this.low.toString(16) + ")";
 }
 
-function Uint64Array(arg) {
-    let buffer = arg;
-    if (typeof arg == "number")
-	buffer = new ArrayBuffer(arg*8);
-    this.buf = buffer;
-    this.elem = new Uint32Array(buffer);
-}
-
-Uint64Array.BYTES_PER_ELEMENT = 8;
-
-Uint8Array.prototype.read = function (n) { return this[n] }
-Uint16Array.prototype.read = function (n) { return this[n] }
-Uint32Array.prototype.read = function (n) { return this[n] }
-Uint64Array.prototype.read = function (n) {
-    return new I64(this.elem[n*2+1], this.elem[n*2]);
-}
-
-Uint8Array.prototype.write = function (n,v) { this[n] = v }
-Uint16Array.prototype.write = function (n,v) { this[n] = v }
-Uint32Array.prototype.write = function (n,v) { this[n] = v}
-Uint64Array.prototype.write = function (n,v) {
-    if (typeof v == "number") {
-	// Note, this chops v if v is too large
-	this.elem[n*2] = v;
-	this.elem[n*2+1] = 0;
-    } else {
-	this.elem[n*2] = v.low;
-	this.elem[n*2+1] = v.high;
+// Compare with Wasm's little-endian lanes independently of the host's
+// typed-array order. The 64-bit cases use a pair of 32-bit test values.
+function memoryView(TA, buffer) {
+    const view = new DataView(buffer);
+    const width = TA.BYTES_PER_ELEMENT;
+    if (width === 8) {
+        return {
+            read(n) {
+                return new I64(view.getUint32(8 * n + 4, true),
+                               view.getUint32(8 * n, true));
+            },
+            write(n, v) {
+                const low = typeof v === "number" ? v : v.low;
+                const high = typeof v === "number" ? 0 : v.high;
+                view.setUint32(8 * n, low, true);
+                view.setUint32(8 * n + 4, high, true);
+            },
+        };
     }
+    const get = "getUint" + width * 8;
+    const set = "setUint" + width * 8;
+    return {
+        read(n) { return view[get](width * n, true); },
+        write(n, v) { view[set](width * n, v, true); },
+    };
 }
 
 // Widen a one-byte value to a k-byte value where k is TA's width.
@@ -255,7 +251,7 @@ for ( let shared of ['shared',''] ) {
 
 	    for ( let [type, variations] of
 	          [["i32", [[Uint8Array,"8", "_u"], [Uint16Array,"16", "_u"], [Uint32Array,"",""]]],
-		   ["i64", [[Uint8Array,"8","_u"], [Uint16Array,"16","_u"], [Uint32Array,"32","_u"], [Uint64Array,"",""]]]] )
+		   ["i64", [[Uint8Array,"8","_u"], [Uint16Array,"16","_u"], [Uint32Array,"32","_u"], [BigUint64Array,"",""]]]] )
 	    {
 	        for ( let [TA, width, view] of variations )
 	        {
@@ -269,7 +265,7 @@ for ( let shared of ['shared',''] ) {
 					      `(${type}.load${width}${view} (i32.const ${OPD1 * TA.BYTES_PER_ELEMENT}))`] )
 			    {
 			        let [mem, ld, st] = this.loadStoreModule(type, width, view, addr, rhs);
-			        let array = new TA(mem.buffer);
+			        let array = memoryView(TA, mem.buffer);
 			        array.write(OPD1, opd_num);
 			        array.write(LOC, initial);
 			        st(LOC * TA.BYTES_PER_ELEMENT);
@@ -298,7 +294,7 @@ for ( let shared of ['shared',''] ) {
 			        for ( let [generateIt, checkIt] of [["opModuleEffect", false], ["opModuleReturned", true]] )
 			        {
 				    let [mem, f] = this[generateIt](type, width, view, addr, op, rhs, ini_str);
-				    let array = new TA(mem.buffer);
+				    let array = memoryView(TA, mem.buffer);
 				    array.write(OPD1, opd_num);
 				    array.write(LOC, ini_num);
 				    let res = f(LOC * TA.BYTES_PER_ELEMENT);
@@ -326,7 +322,7 @@ for ( let shared of ['shared',''] ) {
 				    for ( let [generateIt, checkIt] of [["cmpxchgModuleEffect", false], ["cmpxchgModuleReturned", true]] )
 				    {
 				        let [mem, f] = this[generateIt](type, width, view, addr, op1, op2, ini_str);
-				        let array = new TA(mem.buffer);
+				        let array = memoryView(TA, mem.buffer);
 				        array.write(OPD1, opd1_num);
 				        array.write(OPD2, opd2_num);
 				        array.write(LOC, ini_num);

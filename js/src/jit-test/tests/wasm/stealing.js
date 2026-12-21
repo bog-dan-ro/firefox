@@ -6,7 +6,7 @@ var exp = wasmEvalText(`(module
 )`).exports;
 
 var ab = exp.mem.buffer;
-new Int32Array(ab)[0] = 42;
+new DataView(ab).setInt32(0, 42, true);
 
 assertEq(exp.f(), 42);
 

@@ -8,7 +8,10 @@
 
 #ifdef ENABLE_WASM_COMPONENTS
 
+#  include "mozilla/EndianUtils.h"
 #  include "mozilla/Utf16.h"
+
+#  include <bit>
 
 #  include "builtin/Array.h"
 #  include "builtin/String.h"
@@ -474,6 +477,31 @@ static JSObject* NewTypedArray(JSContext* cx, Scalar::Type type,
   }
 }
 
+// Typed arrays use native scalars. Component lists in linear memory are
+// little-endian. Swap the destination after the overlap-safe copy.
+static void SwapListByteOrder(void* data, size_t elemSize, size_t count) {
+  if constexpr (std::endian::native == std::endian::big) {
+    switch (elemSize) {
+      case 1:
+        return;
+      case 2:
+        mozilla::NativeEndian::swapToLittleEndianInPlace(
+            static_cast<uint16_t*>(data), count);
+        return;
+      case 4:
+        mozilla::NativeEndian::swapToLittleEndianInPlace(
+            static_cast<uint32_t*>(data), count);
+        return;
+      case 8:
+        mozilla::NativeEndian::swapToLittleEndianInPlace(
+            static_cast<uint64_t*>(data), count);
+        return;
+      default:
+        MOZ_CRASH("Unexpected component scalar size");
+    }
+  }
+}
+
 void* wasm::ComponentScalarListToJSTypedArray(Instance* instance, int32_t ptr,
                                               int32_t length,
                                               int32_t scalarType) {
@@ -501,6 +529,7 @@ void* wasm::ComponentScalarListToJSTypedArray(Instance* instance, int32_t ptr,
   TypedArrayObject& array = obj->as<TypedArrayObject>();
   void* dst = array.dataPointerUnshared();
   memcpy(dst, src, size_t(uint32_t(length)) * elemSize);
+  SwapListByteOrder(dst, elemSize, uint32_t(length));
 
   RootedValue value(cx, ObjectValue(array));
   return AnyRef::fromJSValueOrInvalid(cx, value).forCompiledCode();
@@ -591,6 +620,7 @@ int32_t wasm::ComponentCopyJSTypedArrayToMemory(Instance* instance,
   // The array could be a view of the memory itself, or of a shared buffer.
   jit::AtomicOperations::memmoveSafeWhenRacy(
       SharedMem<void*>::unshared(dst), array->dataPointerEither(), byteLength);
+  SwapListByteOrder(dst, elemSize, currentLength);
   return 0;
 }
 

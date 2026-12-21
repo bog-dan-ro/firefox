@@ -8,6 +8,7 @@
 #include "jit/AtomicOp.h"
 #include "jit/shared/Assembler-shared.h"
 #include "util/Memory.h"
+#include "wasm/WasmConstants.h"
 
 // This file declares LIR instructions that are common to every platform.
 
@@ -984,7 +985,12 @@ class LWasmStackResult : public LInstructionHelper<1, 1, 0> {
   MWasmStackResult* mir() const { return mir_->toWasmStackResult(); }
   LStackSlot result(uint32_t base) const {
     auto width = LStackSlot::width(LDefinition::TypeFrom(mir()->type()));
-    return LStackSlot(base - mir()->result().offset(), width);
+    uint32_t offset = mir()->result().offset();
+    if (mir()->type() == MIRType::Int32) {
+      // WasmStoreStackResult writes a full GPR for an i32.
+      offset += wasm::LowWordOffset<uintptr_t>;
+    }
+    return LStackSlot(base - offset, width);
   }
 };
 

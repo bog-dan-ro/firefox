@@ -355,6 +355,8 @@ void BaseCompiler::jumpTable(const LabelVector& labels, Label* theTable) {
   // which is empty if br_table only has a default target.
   size_t tableInsts = labels.length() * (sizeof(void*) / sizeof(uint32_t));
   AutoForbidPoolsAndNops afp(&masm, std::max<size_t>(tableInsts, 1));
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.haltingAlign(sizeof(uintptr_t));
 #endif
   masm.bind(theTable);
 
@@ -408,7 +410,7 @@ void BaseCompiler::tableSwitch(Label* theTable, RegI32 switchValue,
   masm.ma_ldr(DTRAddr(scratch, DtrRegImmShift(switchValue, LSL, 2)), pc, Offset,
               Assembler::Always);
 #elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   ScratchI32 scratch(*this);
   CodeLabel tableCl;
 
@@ -991,7 +993,7 @@ CodeOffset BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
   resumeOffset = CodeOffset(masm.currentOffset());
   masm.append(CallSiteDesc(iter_.lastOpcodeOffset(), kind), resumeOffset);
 #elif defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   ScratchPtr scratch(*this);
   Label L;
   masm.loadPtr(Address(InstanceReg, Instance::offsetOfDebugStub()), scratch);
@@ -1069,7 +1071,7 @@ void BaseCompiler::insertPerFunctionDebugStub() {
     masm.ma_bx(lr, Assembler::Zero);
   }
 #elif defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   {
     ScratchPtr scratch(*this);
 
@@ -1501,7 +1503,7 @@ void BaseCompiler::popStackResults(ABIResultIter& iter, StackHeight stackBase) {
     switch (v.kind()) {
       case Stk::ConstI32:
 #if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
         fr.storeImmediatePtrToStack(v.i32val_, resultHeight, temp);
 #else
         fr.storeImmediatePtrToStack(uint32_t(v.i32val_), resultHeight, temp);
@@ -2188,7 +2190,8 @@ bool BaseCompiler::callIndirect(uint32_t funcTypeIndex, uint32_t tableIndex,
     masm.branch32(
         Assembler::Condition::BelowOrEqual,
         Address(InstanceReg, wasm::Instance::offsetInData(
-                                 callee.tableLengthInstanceDataOffset())),
+                                 callee.tableLengthInstanceDataOffset()) +
+                                 LowWordOffset<uint64_t>),
         WasmTableCallIndexReg, oob->entry());
   }
 
@@ -2512,7 +2515,7 @@ RegI32 BaseCompiler::needRotate64Temp() {
   return needI32();
 #elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM) ||    \
     defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   return RegI32::Invalid();
 #else
   MOZ_CRASH("BaseCompiler platform hook: needRotate64Temp");
@@ -2569,7 +2572,7 @@ void BaseCompiler::popAndAllocateForMulI64(RegI64* r0, RegI64* r1,
   pop2xI64(r0, r1);
 #elif defined(JS_CODEGEN_LOONG64)
   pop2xI64(r0, r1);
-#elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   pop2xI64(r0, r1);
 #else
   MOZ_CRASH("BaseCompiler porting interface: popAndAllocateForMulI64");
@@ -3020,8 +3023,10 @@ Address BaseCompiler::addressOfTableField(uint32_t tableIndex,
 
 void BaseCompiler::loadTableLength(uint32_t tableIndex, RegPtr instance,
                                    RegI32 length) {
-  masm.load32(addressOfTableField(
-                  tableIndex, offsetof(TableInstanceData, length), instance),
+  masm.load32(addressOfTableField(tableIndex,
+                                  offsetof(TableInstanceData, length) +
+                                      LowWordOffset<uint64_t>,
+                                  instance),
               length);
 }
 
@@ -3094,7 +3099,7 @@ static RegI32 PopcntTemp(BaseCompiler& bc) {
   return AssemblerX86Shared::HasPOPCNT() ? RegI32::Invalid() : bc.needI32();
 #elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||    \
     defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_SPARC64)
   return bc.needI32();
 #else
   MOZ_CRASH("BaseCompiler platform hook: PopcntTemp");
@@ -7469,7 +7474,9 @@ void BaseCompiler::emitTableBoundsCheck(uint32_t tableIndex, RegI32 address,
   Label ok;
   masm.wasmBoundsCheck32(
       Assembler::Condition::Below, address,
-      addressOfTableField(tableIndex, offsetof(TableInstanceData, length),
+      addressOfTableField(tableIndex,
+                          offsetof(TableInstanceData, length) +
+                              LowWordOffset<uint64_t>,
                           instance),
       &ok);
   trap(wasm::Trap::OutOfBounds);
@@ -13138,7 +13145,7 @@ bool js::wasm::BaselinePlatformSupport() {
 #if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) ||        \
     defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||      \
     defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_SPARC64_WASM)
   return true;
 #else
   return false;

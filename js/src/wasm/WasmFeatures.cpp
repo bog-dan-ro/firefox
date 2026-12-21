@@ -241,9 +241,11 @@ bool wasm::ThreadsAvailable(JSContext* cx) {
 }
 
 bool wasm::HasPlatformSupport() {
+#ifndef JS_SPARC64_WASM
   if constexpr (std::endian::native != std::endian::little) {
     return false;
   }
+#endif
 
   if (!HasJitBackend()) {
     return false;

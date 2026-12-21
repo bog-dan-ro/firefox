@@ -19,11 +19,19 @@
 
 #include <stdint.h>
 
+#include <bit>
+
 #include "wasm/WasmBuiltinModuleGenerated.h"
 #include "wasm/WasmSerialize.h"
 
 namespace js {
 namespace wasm {
+
+// Offset of the low 32 bits in a native slot, independent of the
+// little-endian byte order in Wasm linear memory.
+template <typename T>
+inline constexpr uint32_t LowWordOffset =
+    std::endian::native == std::endian::big ? sizeof(T) - sizeof(uint32_t) : 0;
 
 static const uint32_t MagicNumber = 0x6d736100;  // "\0asm"
 static const uint32_t EncodingVersionModule = 0x01;

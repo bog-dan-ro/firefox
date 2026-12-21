@@ -21,5 +21,5 @@ let ins2 = wasmEvalText(`
   (func $g (result i32)
     (return_call $memref)))`, {mod1: ins1.exports});
 
-(new Int32Array(ins1.exports.mem.buffer))[0] = 1337;
+new DataView(ins1.exports.mem.buffer).setInt32(0, 1337, true);
 assertEq(ins2.exports.run(), 1337);

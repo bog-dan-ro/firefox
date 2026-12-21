@@ -48,6 +48,17 @@ using namespace js::wasm;
 // CONTEXT struct which is provided to the signal handler.
 // =============================================================================
 
+#  if defined(JS_CODEGEN_SPARC64) && defined(__linux__)
+#    include <asm/ptrace.h>
+
+// Linux passes a sigcontext preceded by the interrupted register window.
+// The JIT keeps its frame and unbiased stack pointer in %l5 and %l6.
+static const sparc_stackf* SparcSignalWindow(const sigcontext* sc) {
+  return reinterpret_cast<const sparc_stackf*>(uintptr_t(sc) -
+                                                sizeof(sparc_stackf));
+}
+#  endif
+
 #  if defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
 #    include <sys/ucontext.h>  // for ucontext_t, mcontext_t
 #  endif
@@ -151,9 +162,10 @@ using namespace js::wasm;
 #      define R31_sig(p) ((p)->uc_mcontext.gregs[31])
 #    endif
 #    if defined(__linux__) && (defined(__sparc__) && defined(__arch64__))
-#      define PC_sig(p) ((p)->uc_mcontext.mc_gregs[MC_PC])
-#      define FP_sig(p) ((p)->uc_mcontext.mc_fp)
-#      define SP_sig(p) ((p)->uc_mcontext.mc_i7)
+#      define PC_sig(p) ((p)->sigc_regs.tpc)
+#      define LR_sig(p) ((p)->sigc_regs.u_regs[15])
+#      define FP_sig(p) (SparcSignalWindow(p)->locals[5])
+#      define SP_sig(p) (SparcSignalWindow(p)->locals[6])
 #    endif
 #    if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
                                defined(__ppc64le__) || defined(__PPC64LE__))
@@ -382,6 +394,8 @@ struct macos_aarch64_context {
 #    else
 #      error Unsupported architecture
 #    endif
+#  elif defined(JS_CODEGEN_SPARC64) && defined(__linux__)
+#    define CONTEXT struct sigcontext
 #  elif !defined(XP_WIN)
 #    define CONTEXT ucontext_t
 #  endif
@@ -427,7 +441,10 @@ struct macos_aarch64_context {
 #  endif
 
 static void SetContextPC(CONTEXT* context, uint8_t* pc) {
-#  ifdef PC_sig
+#  if defined(JS_CODEGEN_SPARC64) && defined(__linux__)
+  context->sigc_regs.tpc = uintptr_t(pc);
+  context->sigc_regs.tnpc = uintptr_t(pc) + 4;
+#  elif defined(PC_sig)
   *mozilla::BitwiseCast<uint8_t**>(&PC_sig(context)) = pc;
 #  else
   MOZ_CRASH();
@@ -459,7 +476,7 @@ static uint8_t* ContextToSP(CONTEXT* context) {
 }
 
 #  if defined(__arm__) || defined(__aarch64__) || defined(__mips__) || \
-      defined(__loongarch__) || defined(__riscv)
+      defined(__loongarch__) || defined(__riscv) || defined(JS_CODEGEN_SPARC64)
 static uint8_t* ContextToLR(CONTEXT* context) {
 #    ifdef LR_sig
   return mozilla::BitwiseCast<uint8_t*>(LR_sig(context));
@@ -476,7 +493,7 @@ static JS::ProfilingFrameIterator::RegisterState ToRegisterState(
   state.pc = ContextToPC(context);
   state.sp = ContextToSP(context);
 #  if defined(__arm__) || defined(__aarch64__) || defined(__mips__) || \
-      defined(__loongarch__) || defined(__riscv)
+      defined(__loongarch__) || defined(__riscv) || defined(JS_CODEGEN_SPARC64)
   state.lr = ContextToLR(context);
 #  else
   state.lr = (void*)UINTPTR_MAX;

@@ -14,7 +14,8 @@ ABIArg ABIArgGenerator::next(MIRType type) {
   if (kind_ == ABIKind::System && pos >= 6) {
     stackOffset_ = Home(pos + 1);
   }
-  if (fp && pos < 16) {
+  // Wasm reserves its high FP pairs for scratch and out-of-line stubs.
+  if (fp && pos < (kind_ == ABIKind::System ? 16u : 8u)) {
     uint32_t code = single ? 2 * pos + 1 : FloatRegisters::TotalSingle + pos;
     current_ = ABIArg(FloatRegister::FromCode(code));
   } else if (!fp && pos < 6) {

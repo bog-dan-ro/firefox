@@ -549,19 +549,22 @@ class MacroAssemblerSparc64 : public Assembler {
                              AnyRegister value, Register memoryBase,
                              uint64_t offset);
 
-  FaultingCodeRange wasmLoadImpl(const wasm::MemoryAccessDesc& access,
+ public:
+  // The baseline compiler needs a stack map for each possible fault PC.
+  wasm::FaultingCodeRangePair wasmLoadWithAlignment(const wasm::MemoryAccessDesc& access,
                                  Register memoryBase, Register ptr,
                                  AnyRegister output,
                                  wasm::ZeroExtendIndex zeroExtend);
-  FaultingCodeRange wasmStoreImpl(const wasm::MemoryAccessDesc& access,
+  wasm::FaultingCodeRangePair wasmStoreWithAlignment(const wasm::MemoryAccessDesc& access,
                                   AnyRegister value, Register memoryBase,
                                   Register ptr,
                                   wasm::ZeroExtendIndex zeroExtend);
 
-  FaultingCodeRange wasmLoadImpl(const wasm::MemoryAccessDesc& access,
+ protected:
+  wasm::FaultingCodeRangePair wasmLoadImpl(const wasm::MemoryAccessDesc& access,
                                  const BaseIndex& address, AnyRegister output,
                                  wasm::ZeroExtendIndex zeroExtend);
-  FaultingCodeRange wasmStoreImpl(const wasm::MemoryAccessDesc& access,
+  wasm::FaultingCodeRangePair wasmStoreImpl(const wasm::MemoryAccessDesc& access,
                                   AnyRegister value, const BaseIndex& address,
                                   wasm::ZeroExtendIndex zeroExtend);
 };
@@ -1042,7 +1045,8 @@ class MacroAssemblerSparc64Compat : public MacroAssemblerSparc64 {
   // operands. Never read beyond the requested range at a page boundary.
   template <typename T>
   FaultingCodeRange loadUnaligned(const T& src, Register dest, unsigned width,
-                                  bool sign, bool littleEndian = false) {
+                                  bool sign, bool littleEndian = false,
+                                  FaultingCodeRange* unaligned = nullptr) {
     MOZ_ASSERT(dest != g1 && dest != l7);
     MOZ_ASSERT(width == 2 || width == 4 || width == 8);
     computeEffectiveAddress(src, l7);
@@ -1068,6 +1072,12 @@ class MacroAssemblerSparc64Compat : public MacroAssemblerSparc64 {
     }
     branchAlways(&done);
     bind(&slow);
+    if (unaligned) {
+      // The highest addressed byte is the only one that can fault. Linear
+      // memory grows upwards and the base and index were bounds checked.
+      MOZ_ASSERT(littleEndian);
+      *unaligned = FaultingCodeRange(currentOffset());
+    }
     auto byte = [&](unsigned i) { return littleEndian ? width - 1 - i : i; };
     if (sign) {
       lb(dest, l7, byte(0));
@@ -1090,7 +1100,8 @@ class MacroAssemblerSparc64Compat : public MacroAssemblerSparc64 {
 
   template <typename T>
   FaultingCodeRange storeUnaligned(Register src, const T& dest, unsigned width,
-                                   bool littleEndian = false) {
+                                   bool littleEndian = false,
+                                   FaultingCodeRange* unaligned = nullptr) {
     MOZ_ASSERT(src != g1 && src != l7);
     MOZ_ASSERT(width == 2 || width == 4 || width == 8);
     computeEffectiveAddress(dest, l7);
@@ -1113,11 +1124,25 @@ class MacroAssemblerSparc64Compat : public MacroAssemblerSparc64 {
     }
     branchAlways(&done);
     bind(&slow);
-    auto byte = [&](unsigned i) { return littleEndian ? i : width - 1 - i; };
-    sb(src, l7, byte(0));
-    for (unsigned i = 1; i < width; ++i) {
-      srli(g1, src, i * 8);
-      sb(g1, l7, byte(i));
+    if (unaligned) {
+      // Fault on the last byte before committing any lower bytes. A
+      // trapping Wasm store must leave the entire memory unchanged.
+      MOZ_ASSERT(littleEndian);
+      for (unsigned i = width - 1; i; --i) {
+        srli(g1, src, i * 8);
+        if (i == width - 1) {
+          *unaligned = FaultingCodeRange(currentOffset());
+        }
+        sb(g1, l7, i);
+      }
+      sb(src, l7, 0);
+    } else {
+      auto byte = [&](unsigned i) { return littleEndian ? i : width - 1 - i; };
+      sb(src, l7, byte(0));
+      for (unsigned i = 1; i < width; ++i) {
+        srli(g1, src, i * 8);
+        sb(g1, l7, byte(i));
+      }
     }
     bind(&done);
     return access;

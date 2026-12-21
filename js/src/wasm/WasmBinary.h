@@ -18,7 +18,9 @@
 #define wasm_binary_h
 
 #include "mozilla/DebugOnly.h"
+#include "mozilla/EndianUtils.h"
 
+#include <bit>
 #include <type_traits>
 
 #include "js/WasmFeatures.h"
@@ -107,6 +109,13 @@ class Opcode {
   bool operator==(const Opcode& that) const = default;
 };
 
+// All fixed-width numbers on the wire use little-endian byte order. Swap
+// integer bits so that NaN payloads, including signaling NaNs, are preserved.
+template <typename T>
+using FixedBits = std::conditional_t<
+    sizeof(T) == 1, uint8_t,
+    std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>;
+
 // The Encoder class appends bytes to the Bytes object it is given during
 // construction. The client is responsible for the Bytes's lifetime and must
 // keep the Bytes alive as long as the Encoder is used.
@@ -117,7 +126,11 @@ class Encoder {
 
   template <class T>
   [[nodiscard]] bool write(const T& v) {
-    return bytes_.append(reinterpret_cast<const uint8_t*>(&v), sizeof(T));
+    auto encoded = std::bit_cast<FixedBits<T>>(v);
+    if constexpr (sizeof(T) != 1) {
+      encoded = mozilla::NativeEndian::swapToLittleEndian(encoded);
+    }
+    return bytes_.append(reinterpret_cast<const uint8_t*>(&encoded), sizeof(T));
   }
 
   template <typename UInt>
@@ -308,24 +321,30 @@ class Decoder {
     if (bytesRemain() < sizeof(T)) {
       return false;
     }
-    memcpy((void*)out, cur_, sizeof(T));
-    cur_ += sizeof(T);
+    uncheckedRead(out);
     return true;
   }
 
   template <class T>
   T uncheckedRead() {
-    MOZ_ASSERT(bytesRemain() >= sizeof(T));
     T ret;
-    memcpy(&ret, cur_, sizeof(T));
-    cur_ += sizeof(T);
+    uncheckedRead(&ret);
     return ret;
   }
 
   template <class T>
   void uncheckedRead(T* ret) {
     MOZ_ASSERT(bytesRemain() >= sizeof(T));
-    memcpy(ret, cur_, sizeof(T));
+    FixedBits<T> bits;
+    if constexpr (sizeof(T) == 1) {
+      bits = *cur_;
+    } else if constexpr (sizeof(T) == 4) {
+      bits = mozilla::LittleEndian::readUint32(cur_);
+    } else {
+      static_assert(sizeof(T) == 8);
+      bits = mozilla::LittleEndian::readUint64(cur_);
+    }
+    memcpy(ret, &bits, sizeof(T));
     cur_ += sizeof(T);
   }
 

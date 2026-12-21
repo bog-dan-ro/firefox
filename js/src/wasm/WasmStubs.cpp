@@ -27,6 +27,7 @@
 #include "js/Printf.h"
 #include "util/Memory.h"
 #include "wasm/WasmCode.h"
+#include "wasm/WasmConstants.h"
 #include "wasm/WasmGenerator.h"
 #include "wasm/WasmInstance.h"
 #include "wasm/WasmPI.h"
@@ -362,6 +363,16 @@ static unsigned StackArgBytesForWasmABI(const FuncType& funcType) {
   return StackArgBytesForWasmABI(args);
 }
 
+// Stack arguments of type i32 start at the slot address. A pointer-size
+// store on a big-endian machine would put the value at the other end.
+static void StoreI32StackArg(MacroAssembler& masm, Register src, Address dst) {
+  if constexpr (LowWordOffset<uintptr_t>) {
+    masm.store32(src, dst);
+  } else {
+    masm.storePtr(src, dst);
+  }
+}
+
 static void SetupABIArguments(MacroAssembler& masm, const FuncExport& fe,
                               const FuncType& funcType, Register argv,
                               Register scratch) {
@@ -429,8 +440,8 @@ static void SetupABIArguments(MacroAssembler& masm, const FuncExport& fe,
         switch (type) {
           case MIRType::Int32:
             masm.load32(src, scratch);
-            masm.storePtr(scratch, Address(masm.getStackPointer(),
-                                           iter->offsetFromArgBase()));
+            StoreI32StackArg(masm, scratch, Address(masm.getStackPointer(),
+                                                    iter->offsetFromArgBase()));
             break;
           case MIRType::Int64: {
             RegisterOrSP sp = masm.getStackPointer();
@@ -546,6 +557,12 @@ static const LiveRegisterSet NonVolatileRegs = LiveRegisterSet(
                        (Registers::SetType(1) << Registers::x16)),
     FloatRegisterSet(FloatRegisters::NonVolatileMask |
                      FloatRegisters::NonAllocatableMask));
+#elif defined(JS_CODEGEN_SPARC64)
+// A save instruction already protects the caller's window. Never pop
+// globals, the biased stack, or the two native return registers from memory.
+static const LiveRegisterSet NonVolatileRegs(
+    GeneralRegisterSet(Registers::NonVolatileMask & Registers::AllocatableMask),
+    FloatRegisterSet(FloatRegisters::NonVolatileMask));
 #else
 static const LiveRegisterSet NonVolatileRegs =
     LiveRegisterSet(GeneralRegisterSet(Registers::NonVolatileMask),
@@ -649,6 +666,12 @@ static bool GenerateInterpEntry(MacroAssembler& masm, const FuncExport& fe,
 #ifdef JS_USE_LINK_REGISTER
 #  if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_MIPS64) || \
       defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+  masm.pushReturnAddress();
+#  elif defined(JS_CODEGEN_SPARC64)
+  masm.enterJitWindow();
+  masm.movePtr(i0, IntArgReg0);
+  masm.movePtr(i1, IntArgReg1);
+  masm.addi(LinkRegister, NativeLink, 8);
   masm.pushReturnAddress();
 #  elif defined(JS_CODEGEN_ARM64)
   // WasmPush updates framePushed() unlike pushReturnAddress(), but that's
@@ -827,6 +850,8 @@ static bool GenerateInterpEntry(MacroAssembler& masm, const FuncExport& fe,
   masm.setFramePushed(WasmPushSize);
   WasmPop(masm, lr);
   masm.abiret();
+#elif defined(JS_CODEGEN_SPARC64)
+  masm.leaveWindow(ReturnReg);
 #else
   masm.ret();
 #endif
@@ -845,6 +870,12 @@ static const Register ScratchIonEntry = ABINonArgReg2;
 static void CallSymbolicAddress(MacroAssembler& masm, bool isAbsolute,
                                 SymbolicAddress sym) {
   if (isAbsolute) {
+#ifdef JS_CODEGEN_SPARC64
+    if (!NeedsBuiltinThunk(sym)) {
+      masm.callNative(ImmPtr(SymbolicAddressTarget(sym), ImmPtr::NoCheckToken()));
+      return;
+    }
+#endif
     masm.call(ImmPtr(SymbolicAddressTarget(sym), ImmPtr::NoCheckToken()));
   } else {
     masm.call(sym);
@@ -1170,7 +1201,7 @@ static bool GenerateJitEntry(MacroAssembler& masm, size_t funcExportIndex,
         masm.unboxInt32(argv, target);
         GenPrintIsize(DebugChannel::Function, masm, target);
         if (isStackArg) {
-          masm.storePtr(target, Address(sp, iter->offsetFromArgBase()));
+          StoreI32StackArg(masm, target, Address(sp, iter->offsetFromArgBase()));
         }
         break;
       }
@@ -1483,13 +1514,21 @@ void wasm::GenerateDirectCallFromJit(MacroAssembler& masm, const FuncExport& fe,
     switch (stackArg.tag()) {
       case JitCallStackArg::Tag::Imm32:
         GenPrintf(DebugChannel::Function, masm, "%d ", stackArg.imm32());
-        masm.storePtr(ImmWord(stackArg.imm32()), dst);
+        if constexpr (LowWordOffset<uintptr_t>) {
+          masm.store32(Imm32(stackArg.imm32()), dst);
+        } else {
+          masm.storePtr(ImmWord(stackArg.imm32()), dst);
+        }
         break;
       case JitCallStackArg::Tag::GPR:
         MOZ_ASSERT(stackArg.gpr() != scratch);
         MOZ_ASSERT(stackArg.gpr() != FramePointer);
         GenPrintIsize(DebugChannel::Function, masm, stackArg.gpr());
-        masm.storePtr(stackArg.gpr(), dst);
+        if (iter.mirType() == MIRType::Int32) {
+          StoreI32StackArg(masm, stackArg.gpr(), dst);
+        } else {
+          masm.storePtr(stackArg.gpr(), dst);
+        }
         break;
       case JitCallStackArg::Tag::FPU:
         switch (iter.mirType()) {
@@ -1528,9 +1567,13 @@ void wasm::GenerateDirectCallFromJit(MacroAssembler& masm, const FuncExport& fe,
             break;
           }
           case MIRType::Int32: {
-            masm.loadPtr(src, scratch);
+            if constexpr (LowWordOffset<uintptr_t>) {
+              masm.load32(src, scratch);
+            } else {
+              masm.loadPtr(src, scratch);
+            }
             GenPrintIsize(DebugChannel::Function, masm, scratch);
-            masm.storePtr(scratch, dst);
+            StoreI32StackArg(masm, scratch, dst);
             break;
           }
           case MIRType::WasmAnyRef: {
@@ -2638,7 +2681,8 @@ static MoveOperand Int64HighWord(const MoveOperand& op) {
 
 bool wasm::GenerateBuiltinThunk(MacroAssembler& masm, ABIFunctionType abiType,
                                 bool switchToMainStack, ExitReason exitReason,
-                                void* funcPtr, CallableOffsets* offsets) {
+                                void* funcPtr, CallableOffsets* offsets,
+                                uint32_t signedArgs) {
   AssertExpectedSP(masm);
   masm.setFramePushed(0);
 
@@ -2686,8 +2730,34 @@ bool wasm::GenerateBuiltinThunk(MacroAssembler& masm, ABIFunctionType abiType,
     MoveOperand to(masm, *callArgs);
     switch (selfArgs.mirType()) {
       case MIRType::Int32:
+#ifdef JS_CODEGEN_SPARC64
+      {
+        // Both ABIs use the same integer registers. On the stack the
+        // Wasm value starts at byte zero, even on a big-endian machine.
+        UseScratchRegisterScope temps(&masm);
+        Register reg;
+        if (selfArgs->argInRegister()) {
+          MOZ_ASSERT(selfArgs->gpr() == callArgs->gpr());
+          reg = selfArgs->gpr();
+        } else {
+          MOZ_ASSERT(callArgs->kind() == ABIArg::Stack);
+          reg = temps.Acquire();
+          masm.load32(Address(from.base(), from.disp()), reg);
+        }
+        if (signedArgs & (1u << selfArgs.index())) {
+          masm.move32SignExtendToPtr(reg, reg);
+        } else {
+          masm.move32ZeroExtendToPtr(reg, reg);
+        }
+        if (to.isMemory()) {
+          masm.storePtr(reg, Address(to.base(), to.disp()));
+        }
+        break;
+      }
+#else
         addMove(from, to, MoveOp::INT32);
         break;
+#endif
       case MIRType::Pointer:
         addMove(from, to, MoveOp::GENERAL);
         break;
@@ -2726,6 +2796,9 @@ bool wasm::GenerateBuiltinThunk(MacroAssembler& masm, ABIFunctionType abiType,
   // Call into the native builtin function
   masm.assertStackAlignment(ABIStackAlignment);
   MoveSPForJitABI(masm);
+#ifdef JS_CODEGEN_SPARC64
+  masm.prepareNativeCall();
+#endif
   masm.call(ImmPtr(funcPtr, ImmPtr::NoCheckToken()));
 
 #if defined(JS_CODEGEN_X64)
@@ -2789,6 +2862,10 @@ static const LiveRegisterSet RegsToPreserve(
 #  else
     FloatRegisterSet(FloatRegisters::AllDoubleMask));
 #  endif
+#elif defined(JS_CODEGEN_SPARC64)
+static const LiveRegisterSet RegsToPreserve{
+    GeneralRegisterSet(Registers::AllocatableMask),
+    FloatRegisterSet(FloatRegisters::AllDoubleMask)};
 #elif defined(JS_CODEGEN_RISCV64)
 static const LiveRegisterSet RegsToPreserve(
     GeneralRegisterSet(Registers::AllMask &

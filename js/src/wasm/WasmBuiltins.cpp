@@ -20,6 +20,7 @@
 #include "mozilla/ScopeExit.h"
 
 #include <cmath>
+#include <type_traits>
 
 #include "fdlibm.h"
 
@@ -1421,13 +1422,35 @@ static void WasmArrayRefsMove(WasmArrayObject* destArrayObject,
   BarrieredMoveRange(destArrayObject, dstBegin, srcBegin, count);
 }
 
+struct BuiltinTarget {
+  void* ptr;
+  uint32_t signedArgs = 0;
+};
+
+#ifdef JS_CODEGEN_SPARC64
+// ABIFunctionType does not distinguish signed and unsigned i32. Preserve
+// that information from the C++ prototype for the V9 calling convention.
+template <class R, class... Args>
+static constexpr uint32_t SignedArgumentMask(R (*)(Args...)) {
+  static_assert(sizeof...(Args) <= 32);
+  uint32_t mask = 0;
+  unsigned index = 0;
+  ((mask |= uint32_t(std::is_signed_v<Args>) << index++), ...);
+  return mask;
+}
+#endif
+
 template <class F>
-static inline void* FuncCast(F* funcPtr, ABIFunctionType abiType) {
+static inline BuiltinTarget FuncCast(F* funcPtr, ABIFunctionType abiType) {
   void* pf = JS_FUNC_TO_DATA_PTR(void*, funcPtr);
 #ifdef JS_SIMULATOR
   pf = Simulator::RedirectNativeFunction(pf, abiType);
 #endif
-  return pf;
+#ifdef JS_CODEGEN_SPARC64
+  return {pf, SignedArgumentMask(funcPtr)};
+#else
+  return {pf};
+#endif
 }
 
 #ifdef WASM_CODEGEN_DEBUG
@@ -1451,7 +1474,7 @@ void wasm::Printf(const char* out, uintptr_t value) {
 }
 #endif
 
-void* wasm::AddressOf(SymbolicAddress imm, ABIFunctionType* abiType) {
+static BuiltinTarget GetBuiltinTarget(SymbolicAddress imm, ABIFunctionType* abiType) {
   // See NeedsBuiltinThunk for a classification of the different names here.
   switch (imm) {
     case SymbolicAddress::HandleDebugTrap:
@@ -1791,7 +1814,7 @@ void* wasm::AddressOf(SymbolicAddress imm, ABIFunctionType* abiType) {
       return FuncCast(Instance::contUnwind, *abiType);
 #endif  // ENABLE_WASM_JSPI
     case SymbolicAddress::SlotsToAllocKindBytesTable:
-      return (void*)gc::slotsToAllocKindBytes;
+      return {(void*)gc::slotsToAllocKindBytes};
     case SymbolicAddress::ExceptionNew:
       *abiType = Args_General2;
       MOZ_ASSERT(*abiType == ToABIType(SASigExceptionNew));
@@ -1833,6 +1856,10 @@ void* wasm::AddressOf(SymbolicAddress imm, ABIFunctionType* abiType) {
   }
 
   MOZ_CRASH("Bad SymbolicAddress");
+}
+
+void* wasm::AddressOf(SymbolicAddress imm, ABIFunctionType* abiType) {
+  return GetBuiltinTarget(imm, abiType).ptr;
 }
 
 bool wasm::IsRoundingFunction(SymbolicAddress callee, jit::RoundingMode* mode) {
@@ -2104,7 +2131,7 @@ static bool PopulateTypedNatives(TypedNativeToFuncPtrMap* typedNatives) {
 #define ADD_OVERLOAD(funcName, native, abiType, fdlibm)                   \
   if (!typedNatives->putNew(TypedNative(InlinableNative::native, abiType, \
                                         TypedNative::FdlibmImpl::fdlibm), \
-                            FuncCast(funcName, abiType)))                 \
+                            FuncCast(funcName, abiType).ptr))             \
     return false;
 
 #define ADD_SIN_COS_TAN_OVERLOADS(funcName, native)                          \
@@ -2217,7 +2244,7 @@ bool wasm::EnsureBuiltinThunksInitialized(
     thunks->symbolicAddressToCodeRange[sym] = codeRangeIndex;
 
     ABIFunctionType abiType;
-    void* funcPtr = AddressOf(sym, &abiType);
+    BuiltinTarget target = GetBuiltinTarget(sym, &abiType);
 
     ExitReason exitReason(sym);
 
@@ -2226,7 +2253,7 @@ bool wasm::EnsureBuiltinThunksInitialized(
 
     CallableOffsets offsets;
     if (!GenerateBuiltinThunk(masm, abiType, NeedsDynamicSwitchToMainStack(sym),
-                              exitReason, funcPtr, &offsets)) {
+                              exitReason, target.ptr, &offsets, target.signedArgs)) {
       return false;
     }
     if (!thunks->codeRanges.emplaceBack(CodeRange::BuiltinThunk, offsets)) {
