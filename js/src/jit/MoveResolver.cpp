@@ -103,7 +103,7 @@ MoveResolver::PendingMove* MoveResolver::findCycledMove(
   return nullptr;
 }
 
-#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_SPARC64)
+#if defined(JS_CODEGEN_ARM) || (defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64))
 static inline bool MoveIsDouble(const MoveOperand& move) {
   if (!move.isFloatReg()) {
     return false;
@@ -166,7 +166,7 @@ bool MoveResolver::resolve() {
   // Upon return from this function, the pending_ list must be cleared.
   auto clearPending = mozilla::MakeScopeExit([this]() { pending_.clear(); });
 
-#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_SPARC64)
+#if defined(JS_CODEGEN_ARM) || (defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64))
   // Each allocated double overlaps a pair of consecutive single registers.
   // Split conflicting doubles so each register participates in at most one
   // cycle. The first register of a pair maps to the first word in memory

@@ -9,10 +9,12 @@
 
 #include <stdint.h>
 
-#include "jit/none/Architecture-none.h"
 #include "jit/Registers.h"
 #include "jit/RegisterSets.h"
 #include "jit/shared/Assembler-shared.h"
+#ifdef JS_SPARC64_LOOP_JIT
+#  include "jit/sparc64/ABI-sparc64.h"
+#endif
 
 namespace js {
 namespace jit {
@@ -209,6 +211,7 @@ class Operand {
   explicit Operand(Register, int32_t) { MOZ_CRASH(); }
 };
 
+#ifndef JS_SPARC64_LOOP_JIT
 class ABIArgGenerator {
  public:
   explicit ABIArgGenerator(ABIKind) { MOZ_CRASH(); }
@@ -216,6 +219,7 @@ class ABIArgGenerator {
   ABIArg& current() { MOZ_CRASH(); }
   uint32_t stackBytesConsumedSoFar() const { MOZ_CRASH(); }
 };
+#endif
 
 }  // namespace jit
 }  // namespace js

@@ -838,7 +838,7 @@ def generate_atomics_header(c_out):
         or (cpu_arch == "arm" and int(buildconfig.substs["ARM_ARCH"]) >= 7)
         or (
             cpu_arch == "sparc64"
-            and "JS_CODEGEN_SPARC64" in buildconfig.defines
+            and ("JS_SPARC64_LOOP_JIT" in buildconfig.defines or "JS_CODEGEN_SPARC64" in buildconfig.defines)
         )
     ):
         contents += "#define JS_HAVE_GENERATED_ATOMIC_OPS 1"

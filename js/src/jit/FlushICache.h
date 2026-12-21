@@ -29,6 +29,10 @@ inline void FlushICache(void* code, size_t size) {
 // `FlushExecutionContext` below.
 extern void FlushICache(void* code, size_t size);
 
+#elif defined(JS_SPARC64_LOOP_JIT)
+
+extern void FlushICache(void* code, size_t size);
+
 #elif defined(JS_CODEGEN_NONE)
 
 inline void FlushICache(void* code, size_t size) { MOZ_CRASH(); }

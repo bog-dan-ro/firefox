@@ -31,6 +31,7 @@ class Registers {
   using SetType = uint32_t;
   static constexpr uint32_t Total = 32;
   static constexpr uint32_t TotalPhys = Total;
+#ifdef JS_CODEGEN_SPARC64
   static constexpr Encoding StackPointer = sparc64::l6;
   static constexpr Encoding Invalid = Encoding(Total);
   static constexpr Encoding invalid_reg = Invalid;
@@ -46,6 +47,20 @@ class Registers {
   static constexpr SetType AllocatableMask =
       ArgRegMask | (0x1fu << sparc64::l0) | (3u << sparc64::i0) |
       (1u << sparc64::i5);
+#else
+  static constexpr Encoding StackPointer = sparc64::sp;
+  static constexpr Encoding Invalid = Encoding(Total);
+  static constexpr Encoding invalid_reg = Invalid;
+  static constexpr Encoding invalid_reg2 = Encoding(Total + 1);
+  static constexpr SetType AllMask = UINT32_MAX;
+  static constexpr SetType ArgRegMask = 0x3fu << sparc64::o0;
+  static constexpr SetType VolatileMask =
+      ArgRegMask | (1u << sparc64::o7) | (1u << sparc64::g1);
+  static constexpr SetType NonVolatileMask = AllMask & ~VolatileMask;
+  // Globals, stack/frame pointers and both return links are reserved.
+  static constexpr SetType AllocatableMask =
+      ArgRegMask | (0xffu << sparc64::l0) | (0x3fu << sparc64::i0);
+#endif
   static constexpr SetType NonAllocatableMask = AllMask & ~AllocatableMask;
   static constexpr SetType WrapperMask = VolatileMask;
   static constexpr uint32_t Allocatable = std::popcount(AllocatableMask);

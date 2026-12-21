@@ -309,7 +309,7 @@ DefaultJitOptions::DefaultJitOptions() {
   // Whether the W^X policy is enforced to mark JIT code pages as either
   // writable or executable but never both at the same time. On Apple Silicon
   // this must always be false because we use pthread_jit_write_protect_np.
-#if defined(JS_CODEGEN_SPARC64)
+#if defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64)
   writeProtectCode = true;
 #elif defined(JS_USE_APPLE_FAST_WX)
   SET_DEFAULT(writeProtectCode, false);
@@ -466,7 +466,7 @@ void DefaultJitOptions::resetNormalIonWarmUpThreshold() {
 }
 
 void DefaultJitOptions::maybeSetWriteProtectCode(bool val) {
-#if defined(JS_CODEGEN_SPARC64)
+#if defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64)
   MOZ_ASSERT(writeProtectCode);
 #elif defined(JS_USE_APPLE_FAST_WX)
   // On Apple Silicon we always use pthread_jit_write_protect_np, or

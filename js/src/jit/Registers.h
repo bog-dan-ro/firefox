@@ -20,7 +20,7 @@
 #  include "jit/loong64/Architecture-loong64.h"
 #elif defined(JS_CODEGEN_RISCV64)
 #  include "jit/riscv64/Architecture-riscv64.h"
-#elif defined(JS_CODEGEN_SPARC64)
+#elif (defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64))
 #  include "jit/sparc64/Architecture-sparc64.h"
 #elif defined(JS_CODEGEN_NONE)
 #  include "jit/none/Architecture-none.h"

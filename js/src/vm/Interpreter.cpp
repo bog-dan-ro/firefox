@@ -28,6 +28,11 @@
 #include "jit/Jit.h"
 #include "jit/JitRuntime.h"
 #include "jit/JitZone.h"
+#ifdef JS_SPARC64_LOOP_JIT
+#  include "jit/sparc64/CacheIR-sparc64.h"
+#  include "jit/sparc64/CallIC-sparc64.h"
+#  include "jit/sparc64/LoopCompiler-sparc64.h"
+#endif
 #include "js/EnvironmentChain.h"      // JS::SupportUnscopables
 #include "js/experimental/JitInfo.h"  // JSJitInfo
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
@@ -1934,6 +1939,12 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
   }
 
   InterpreterActivation activation(state, cx, entryFrame);
+#ifdef JS_SPARC64_LOOP_JIT
+  jit::sparc64::NativeCache loops(cx);
+  jit::sparc64::NativeCache functions(cx);
+  jit::sparc64::GetPropCache properties(cx);
+  jit::sparc64::CallCache nativeCalls;
+#endif
 
   /* The script is used frequently, so keep a local copy. */
   RootedScript script(cx);
@@ -2049,6 +2060,12 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
 
     CASE(LoopHead) {
       COUNT_COVERAGE();
+
+#ifdef JS_SPARC64_LOOP_JIT
+      if (jit::UsesExecutableMemory() && loops.runLoop(script, REGS, properties)) {
+        BRANCH(0);
+      }
+#endif
 
       // Attempt on-stack replacement into the Baseline Interpreter.
       if (jit::IsBaselineInterpreterEnabled()) {
@@ -2953,7 +2970,12 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       ReservedRooted<Value> lval(&rootValue0, REGS.sp[-1]);
       MutableHandleValue res = REGS.stackHandleAt(-1);
       ReservedRooted<PropertyName*> name(&rootName0, script->getName(REGS.pc));
-      if (!GetProperty(cx, lval, name, res)) {
+      bool cached = false;
+#ifdef JS_SPARC64_LOOP_JIT
+      cached = jit::UsesExecutableMemory() &&
+               properties.get(cx, script, REGS.pc, lval, name, res);
+#endif
+      if (!cached && !GetProperty(cx, lval, name, res)) {
         goto error;
       }
       cx->debugOnlyCheck(res);
@@ -3298,6 +3320,17 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
               (op == JSOp::CallContent || op == JSOp::CallContentIter)
                   ? CallReason::CallContent
                   : CallReason::Call;
+#ifdef JS_SPARC64_LOOP_JIT
+          if (isFunction && maybeFun->isNativeWithoutJitEntry() &&
+              jit::UsesExecutableMemory() &&
+              !jit::JitOptions.disableCacheIR && !script->isDebuggee() &&
+              !cx->realm()->debuggerObservesNativeCall() &&
+              maybeFun->realm() == cx->realm() &&
+              nativeCalls.call(maybeFun, args)) {
+            REGS.sp = args.spAfterCall();
+            ADVANCE_AND_DISPATCH(JSOpLength_Call);
+          }
+#endif
           if (!CallFromStack(cx, args, reason)) {
             goto error;
           }
@@ -3389,7 +3422,15 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       INIT_COVERAGE();
       COUNT_COVERAGE_MAIN();
 
-      /* Load first op and dispatch it (safe since JSOp::RetRval). */
+#ifdef JS_SPARC64_LOOP_JIT
+      if (jit::UsesExecutableMemory() && !activation.opMask() &&
+          functions.runFunction(script, REGS, properties)) {
+        // Keep the normal interrupt, frame and realm handling in Return.
+        MOZ_ASSERT(JSOp(*REGS.pc) == JSOp::Return);
+        cx->debugOnlyCheck(REGS.sp[-1]);
+      }
+#endif
+      /* Dispatch the first op or the compiled function's Return. */
       ADVANCE_AND_DISPATCH(0);
     }
 
@@ -3421,7 +3462,13 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
                                     &cx->global()->lexicalEnvironment());
       ReservedRooted<PropertyName*> name(&rootName0, script->getName(REGS.pc));
       MOZ_ASSERT(!script->hasNonSyntacticScope());
-      if (!GetNameOperation(cx, env, name, JSOp(REGS.pc[JSOpLength_GetGName]),
+      bool cached = false;
+#ifdef JS_SPARC64_LOOP_JIT
+      cached = jit::UsesExecutableMemory() && !jit::JitOptions.disableCacheIR &&
+               !script->isDebuggee() && properties.getGlobal(cx, name, &rval);
+#endif
+      if (!cached &&
+          !GetNameOperation(cx, env, name, JSOp(REGS.pc[JSOpLength_GetGName]),
                             &rval)) {
         goto error;
       }

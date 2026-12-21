@@ -136,9 +136,11 @@ bool jit::InitializeJit() {
   // Note: jit flags need to be initialized after the ARMFlags::Init call above.
   // This is the final point where we can set disableJitBackend = true, before
   // we use this flag below with the HasJitBackend call.
+#ifndef JS_SPARC64_LOOP_JIT
   if (!MacroAssembler::SupportsFloatingPoint()) {
     JitOptions.disableJitBackend = true;
   }
+#endif
 #ifdef JS_CODEGEN_ARM
   if (!ARMFlags::HasARMv7()) {
     JitOptions.disableJitBackend = true;
@@ -148,7 +150,7 @@ bool jit::InitializeJit() {
   JitOptions.js_regexp_buffer_boundaries =
       JS::Prefs::experimental_regexp_buffer_boundaries();
 
-  if (HasJitBackend()) {
+  if (UsesExecutableMemory()) {
     if (!InitProcessExecutableMemory()) {
       return false;
     }
@@ -159,7 +161,7 @@ bool jit::InitializeJit() {
 }
 
 void jit::ShutdownJit() {
-  if (HasJitBackend() && !JSRuntime::hasLiveRuntimes()) {
+  if (UsesExecutableMemory() && !JSRuntime::hasLiveRuntimes()) {
     ReleaseProcessExecutableMemory();
   }
 }

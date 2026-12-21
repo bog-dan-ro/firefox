@@ -194,6 +194,14 @@ inline bool HasJitBackend() {
 #endif
 }
 
+inline bool UsesExecutableMemory() {
+#ifdef JS_SPARC64_LOOP_JIT
+  return !JitOptions.disableJitBackend;
+#else
+  return HasJitBackend();
+#endif
+}
+
 inline bool IsBaselineInterpreterEnabled() {
   return HasJitBackend() && JitOptions.baselineInterpreter;
 }

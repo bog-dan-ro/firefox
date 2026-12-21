@@ -112,6 +112,16 @@ UNIFIED_SOURCES += [
     "XrayJitInfo.cpp",
 ]
 
+if CONFIG["JS_SPARC64_LOOP_JIT"]:
+    SOURCES += [
+        "sparc64/ABI-sparc64.cpp",
+        "sparc64/Architecture-sparc64.cpp",
+        "sparc64/CacheIR-sparc64.cpp",
+        "sparc64/CallIC-sparc64.cpp",
+        "sparc64/LoopCompiler-sparc64.cpp",
+        "sparc64/V9MoveEmitter.cpp",
+    ]
+
 if CONFIG["JS_CODEGEN_NONE"]:
     UNIFIED_SOURCES += ["none/Trampoline-none.cpp"]
 elif CONFIG["JS_CODEGEN_X86"] or CONFIG["JS_CODEGEN_X64"]:

@@ -172,7 +172,9 @@ SOURCES += [
     "hidePointer.cpp",
 ]
 
-if CONFIG["JS_CODEGEN_SPARC64"]:
+if CONFIG["JS_SPARC64_LOOP_JIT"]:
+    SOURCES += ["testJitSparc64.cpp"]
+elif CONFIG["JS_CODEGEN_SPARC64"]:
     SOURCES += ["testJitSparc64Backend.cpp"]
 
 if not CONFIG["JS_CODEGEN_NONE"]:

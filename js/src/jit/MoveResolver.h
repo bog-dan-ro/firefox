@@ -231,7 +231,7 @@ class MoveOp {
   bool aliases(const MoveOp& other) const {
     return aliases(other.from()) || aliases(other.to());
   }
-#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_SPARC64)
+#if defined(JS_CODEGEN_ARM) || (defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64))
   void overwrite(MoveOperand& from, MoveOperand& to, Type type) {
     from_ = from;
     to_ = to;
@@ -282,7 +282,7 @@ class MoveResolver {
   // Internal reset function. Does not clear lists.
   void resetState();
 
-#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_SPARC64)
+#if defined(JS_CODEGEN_ARM) || (defined(JS_SPARC64_LOOP_JIT) || defined(JS_CODEGEN_SPARC64))
   bool isDoubleAliasedAsSingle(const MoveOperand& move);
 #endif
 

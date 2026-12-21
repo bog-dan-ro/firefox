@@ -253,6 +253,24 @@ def jit_default(target, enable_portable_baseline_interp):
 option("--enable-jit", default=jit_default, help="{Enable|Disable} use of the JITs")
 
 
+option(
+    "--enable-sparc64-loop-jit",
+    help="Enable the experimental SPARC V9 numeric loop compiler",
+)
+
+
+@depends("--enable-sparc64-loop-jit", target, "--enable-jit")
+def sparc64_loop_jit(enabled, target, jit):
+    if enabled:
+        if target.cpu != "sparc64" or target.kernel != "Linux" or jit:
+            die("--enable-sparc64-loop-jit requires Linux sparc64 without --enable-jit")
+        return True
+
+
+set_config("JS_SPARC64_LOOP_JIT", sparc64_loop_jit)
+set_define("JS_SPARC64_LOOP_JIT", sparc64_loop_jit)
+
+
 @deprecated_option("--enable-ion")
 def report_deprecated(value):
     if value:

@@ -33,11 +33,13 @@ void js::jit::FlushICache(void* code, size_t size) {
 }
 
 namespace js::jit {
+#ifdef JS_CODEGEN_SPARC64
 bool CPUFlagsHaveBeenComputed() {
   // The target guarantees V9. VIS is detected on the first query.
   (void)sparc64::HasVIS();
   return true;
 }
+#endif
 const char* Registers::GetName(Code code) {
   static constexpr const char* names[] = {
       "g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "o0", "o1", "o2",
@@ -91,11 +93,13 @@ FloatRegisters::Code FloatRegisters::FromName(const char* name) {
 FloatRegisterSet FloatRegister::ReduceSetForPush(const FloatRegisterSet& set) {
   SetType bits = set.bits();
   for (uint32_t i = 0; i < Codes::TotalDouble; i++) {
+#ifdef JS_CODEGEN_SPARC64
     // Keep an eight-byte slot even for a single. This maintains alignment
     // across register saves followed by calls and Value pushes.
     if (bits & (SetType(3) << (2 * i))) {
       bits |= SetType(1) << (Codes::TotalSingle + i);
     }
+#endif
     if (bits & (SetType(1) << (Codes::TotalSingle + i))) {
       bits &= ~(SetType(3) << (2 * i));
     }
