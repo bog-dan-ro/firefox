@@ -116,13 +116,22 @@ template <>
 void copy_row<true, uint32_t>(uint32_t* dst, const uint32_t* src, int span) {
   // No scaling, so just do a fast composite.
   auto* end = dst + span;
-  while (dst + 4 <= end) {
-    WideRGBA8 srcpx = unpack(unaligned_load<PackedRGBA8>(src));
+  for (; end - dst >= 4; src += 4, dst += 4) {
+    PackedRGBA8 pixels = unaligned_load<PackedRGBA8>(src);
+#if defined(__sparc__) && defined(__arch64__) && \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    // Alpha is the low byte of each BGRA word. Avoid scalarizing the blend
+    // for opaque spans inside a translucent tile.
+    U32 words = bit_cast<U32>(pixels);
+    if ((words.x & words.y & words.z & words.w & 0xFF) == 0xFF) {
+      unaligned_store(dst, pixels);
+      continue;
+    }
+#endif
+    WideRGBA8 srcpx = unpack(pixels);
     WideRGBA8 dstpx = unpack(unaligned_load<PackedRGBA8>(dst));
     PackedRGBA8 r = pack(srcpx + dstpx - muldiv255(dstpx, alphas(srcpx)));
     unaligned_store(dst, r);
-    src += 4;
-    dst += 4;
   }
   if (dst < end) {
     WideRGBA8 srcpx = unpack(partial_load_span<PackedRGBA8>(src, end - dst));
