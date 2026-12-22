@@ -156,14 +156,20 @@ void WaylandBuffer::DumpToFile(const char* aHint) {
 /* static */
 RefPtr<WaylandBuffer> WaylandBuffer::CreateSHM(
     const LayoutDeviceIntSize& aSize, RefPtr<widget::DRMFormat> aFormat) {
+  int32_t FOURCCFormat = aFormat ? aFormat->GetFormat() : DRM_FORMAT_ARGB8888;
+  return CreateSHMWithFourCC(aSize, FOURCCFormat);
+}
+
+/* static */
+RefPtr<WaylandBuffer> WaylandBuffer::CreateSHMWithFourCC(
+    const LayoutDeviceIntSize& aSize, int32_t aFOURCCFormat) {
   RefPtr<WaylandBuffer> buffer = new WaylandBuffer(aSize);
 
-  LOGWAYLAND("WaylandBuffer::CreateSHM() [%p] [%d x %d]", (void*)buffer,
-             aSize.width, aSize.height);
+  LOGWAYLAND("WaylandBuffer::CreateSHM() [%p] [%d x %d] format 0x%x",
+             (void*)buffer, aSize.width, aSize.height, aFOURCCFormat);
 
-  int32_t FOURCCFormat = aFormat ? aFormat->GetFormat() : DRM_FORMAT_ARGB8888;
   buffer->mBufferSurface =
-      SHMBufSurfaceRGBA::Create(aSize.ToUnknownSize(), FOURCCFormat);
+      SHMBufSurfaceRGBA::Create(aSize.ToUnknownSize(), aFOURCCFormat);
   if (!buffer->mBufferSurface) {
     LOGWAYLAND("  failed to create SHMBufSurface");
     return nullptr;

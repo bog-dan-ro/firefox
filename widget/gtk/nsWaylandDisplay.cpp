@@ -91,9 +91,12 @@ nsWaylandDisplay* WaylandDisplayGet() {
   return gWaylandDisplay;
 }
 
-#ifdef MOZ_LOGGING
 void nsWaylandDisplay::SetShmFormat(uint32_t aFormat) {
   switch (aFormat) {
+    case WL_SHM_FORMAT_ABGR8888:
+      mSupportsShmABGR8888.store(true, std::memory_order_relaxed);
+      LOG("WL_SHM_FORMAT_ABGR8888 supported");
+      break;
     case WL_SHM_FORMAT_ABGR2101010:
       LOG("WL_SHM_FORMAT_ABGR2101010 supported");
       break;
@@ -102,18 +105,15 @@ void nsWaylandDisplay::SetShmFormat(uint32_t aFormat) {
       break;
   }
 }
-#endif
 
 void nsWaylandDisplay::SetShm(wl_shm* aShm) {
   mShm = aShm;
-#ifdef MOZ_LOGGING
   static const struct wl_shm_listener shm_listener{
       [](void* data, struct wl_shm* wl_shm, uint32_t format) {
         auto* display = static_cast<nsWaylandDisplay*>(data);
         display->SetShmFormat(format);
       }};
   wl_shm_add_listener(mShm, &shm_listener, this);
-#endif
 }
 
 class WaylandPointerEvent {

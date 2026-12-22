@@ -508,6 +508,39 @@ pub fn extract_inner_rect_safe<U>(
     extract_inner_rect_impl(rect, radii, inset, 1.0)
 }
 
+/// Return the horizontal and vertical aligned inner rectangles of a rounded
+/// rectangle's nine-patch (excluding the four corner bounding boxes).
+pub fn extract_inner_rects_safe<U>(
+    rect: &Box2D<f32, U>,
+    radii: &BorderRadius,
+    inset: &SideOffsets2D<f32, U>,
+) -> Option<(Box2D<f32, U>, Box2D<f32, U>)> {
+    let inner = extract_inner_rect_impl(rect, radii, inset, 1.0)?;
+    let outer: Box2D<f32, U> = Box2D::new(
+        Point2D::new(rect.min.x + inset.left, rect.min.y + inset.top),
+        Point2D::new(rect.max.x - inset.right, rect.max.y - inset.bottom),
+    );
+    if outer.min.x > inner.min.x ||
+        inner.max.x > outer.max.x ||
+        outer.min.y > inner.min.y ||
+        inner.max.y > outer.max.y
+    {
+        return Some((inner, inner));
+    }
+    let h_rect = Box2D::new(
+        Point2D::new(outer.min.x.ceil(), inner.min.y),
+        Point2D::new(outer.max.x.floor(), inner.max.y),
+    );
+    let v_rect = Box2D::new(
+        Point2D::new(inner.min.x, outer.min.y.ceil()),
+        Point2D::new(inner.max.x, outer.max.y.floor()),
+    );
+    Some((
+        if h_rect.is_empty() { inner } else { h_rect },
+        if v_rect.is_empty() { inner } else { v_rect },
+    ))
+}
+
 /// Return an aligned rectangle that is inside the clip region and doesn't intersect
 /// any of the bounding rectangles of the rounded corners, with a specific k factor
 /// to control how much of the rounded corner is included.

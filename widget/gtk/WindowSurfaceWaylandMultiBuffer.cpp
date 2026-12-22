@@ -247,7 +247,7 @@ already_AddRefed<DrawTarget> WindowSurfaceWaylandMB::Lock(
       }
       return gfxPlatform::CreateDrawTargetForData(
           mDrawBuffer.get(), mWindowSize.ToUnknownSize(), stride,
-          mInProgressBuffer->GetSurfaceFormat());
+          gfx::SurfaceFormat::B8G8R8A8);
     }
   }
   RefPtr<DrawTarget> dt = mInProgressBuffer->Lock();
@@ -306,15 +306,18 @@ bool WindowSurfaceWaylandMB::CopyToHostOrderBuffer() {
   }
 
   const int32_t stride = mInProgressBuffer->GetStride();
+  const gfx::SurfaceFormat dstFormat =
+      mInProgressBuffer->GetSurfaceFormat() == gfx::SurfaceFormat::R8G8B8A8
+          ? gfx::SurfaceFormat::R8G8B8A8
+          : gfx::SurfaceFormat::A8R8G8B8;
   LOGWAYLAND("WindowSurfaceWaylandMB::CopyToHostOrderBuffer age %zu area %llu",
              age, static_cast<unsigned long long>(copy.Area()));
   for (auto iter = copy.RectIter(); !iter.Done(); iter.Next()) {
     const auto& rect = iter.Get();
     const size_t offset = size_t(rect.y) * stride + rect.x * 4;
     if (!gfx::SwizzleData(mDrawBuffer.get() + offset, stride,
-                          mInProgressBuffer->GetSurfaceFormat(), dest + offset,
-                          stride, gfx::SurfaceFormat::A8R8G8B8,
-                          rect.Size().ToUnknownSize())) {
+                          gfx::SurfaceFormat::B8G8R8A8, dest + offset, stride,
+                          dstFormat, rect.Size().ToUnknownSize())) {
       return false;
     }
   }
@@ -385,7 +388,20 @@ RefPtr<WaylandBuffer> WindowSurfaceWaylandMB::ObtainBufferFromPool(
     return buffer;
   }
 
-  RefPtr<WaylandBuffer> buffer = WaylandBuffer::CreateSHM(aSize);
+  int32_t fourcc = DRM_FORMAT_ARGB8888;
+  if constexpr (std::endian::native == std::endian::big) {
+    static const bool useHostOrder = [] {
+      const char* order = PR_GetEnv("MOZ_WAYLAND_SHM_HOST_ORDER");
+      return order && !strcmp(order, "1");
+    }();
+    if (useHostOrder) {
+      if (nsWaylandDisplay* display = WaylandDisplayGet();
+          display && display->SupportsShmABGR8888()) {
+        fourcc = DRM_FORMAT_ABGR8888;
+      }
+    }
+  }
+  RefPtr<WaylandBuffer> buffer = WaylandBuffer::CreateSHMWithFourCC(aSize, fourcc);
   if (buffer) {
     mInUseBuffers.AppendElement(buffer);
   }

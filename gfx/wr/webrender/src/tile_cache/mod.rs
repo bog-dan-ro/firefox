@@ -553,7 +553,7 @@ impl Tile {
             .unwrap_or_else(PictureRect::zero);
 
         let has_opaque_bg_color = self.cached_surface.background_color.map_or(false, |c| c.a >= 1.0);
-        let has_opaque_backdrop = ctx.backdrop.map_or(false, |b| b.opaque_rect.contains_box(&clipped_rect));
+        let has_opaque_backdrop = ctx.backdrop.map_or(false, |b| b.contains_box(&clipped_rect));
         let mut is_opaque = has_opaque_bg_color || has_opaque_backdrop;
 
         // If this tile intersects with any underlay surfaces, we need to consider it
@@ -707,6 +707,7 @@ pub struct BackdropInfo {
     /// to determine where subpixel AA can be used, and where alpha blending
     /// can be disabled.
     pub opaque_rect: PictureRect,
+    pub opaque_v_rect: PictureRect,
     /// If the backdrop covers the entire slice with an opaque color, this
     /// will be set and can be used as a clear color for the slice's tiles.
     pub spanning_opaque_color: Option<ColorF>,
@@ -720,10 +721,16 @@ impl BackdropInfo {
     fn empty() -> Self {
         BackdropInfo {
             opaque_rect: PictureRect::zero(),
+            opaque_v_rect: PictureRect::zero(),
             spanning_opaque_color: None,
             kind: None,
             backdrop_rect: PictureRect::zero(),
         }
+    }
+
+    #[inline]
+    pub fn contains_box(&self, rect: &PictureRect) -> bool {
+        self.opaque_rect.contains_box(rect) || self.opaque_v_rect.contains_box(rect)
     }
 }
 
@@ -1826,7 +1833,7 @@ impl TileCacheInstance {
                     // Need an opaque region behind this prim. The opaque region doesn't
                     // need to span the entire visible region of the TileCacheInstance,
                     // which would set self.backdrop.kind, but that also qualifies.
-                    if !self.backdrop.opaque_rect.contains_box(&pic_coverage_rect) {
+                    if !self.backdrop.contains_box(&pic_coverage_rect) {
                         let result = Err(UnderlayAlphaBackdrop);
                         // If we aren't forcing, give up and return Err.
                         if !force_external_composition {
@@ -2552,6 +2559,7 @@ impl TileCacheInstance {
                 if resolved.a >= 1.0 {
                     backdrop_candidate = Some(BackdropInfo {
                         opaque_rect: pic_coverage_rect,
+                        opaque_v_rect: pic_coverage_rect,
                         spanning_opaque_color: None,
                         kind: Some(BackdropKind::Color { color: resolved }),
                         backdrop_rect: pic_coverage_rect,
@@ -2583,6 +2591,7 @@ impl TileCacheInstance {
                        image_data.color.a >= 1.0 {
                         backdrop_candidate = Some(BackdropInfo {
                             opaque_rect: pic_coverage_rect,
+                            opaque_v_rect: pic_coverage_rect,
                             spanning_opaque_color: None,
                             kind: None,
                             backdrop_rect: PictureRect::zero(),
@@ -2863,6 +2872,7 @@ impl TileCacheInstance {
                 {
                     backdrop_candidate = Some(BackdropInfo {
                         opaque_rect: pic_coverage_rect,
+                        opaque_v_rect: pic_coverage_rect,
                         spanning_opaque_color: None,
                         kind: None,
                         backdrop_rect: PictureRect::zero(),
@@ -2876,6 +2886,7 @@ impl TileCacheInstance {
                 {
                     backdrop_candidate = Some(BackdropInfo {
                         opaque_rect: pic_coverage_rect,
+                        opaque_v_rect: pic_coverage_rect,
                         spanning_opaque_color: None,
                         kind: None,
                         backdrop_rect: PictureRect::zero(),
@@ -2889,6 +2900,7 @@ impl TileCacheInstance {
                 {
                     backdrop_candidate = Some(BackdropInfo {
                         opaque_rect: pic_coverage_rect,
+                        opaque_v_rect: pic_coverage_rect,
                         spanning_opaque_color: None,
                         kind: None,
                         backdrop_rect: PictureRect::zero(),
@@ -3021,13 +3033,15 @@ impl TileCacheInstance {
                 // If the backdrop candidate has a clip-mask, try to extract an opaque inner
                 // rect that is safe to use for subpixel rendering
                 if prim_clip_chain.needs_mask {
-                    backdrop_candidate.opaque_rect = clip_store
-                        .get_inner_rect_for_clip_chain(
+                    let (h_rect, v_rect) = clip_store
+                        .get_inner_rects_for_clip_chain(
                             prim_clip_chain,
                             &dl_stores.clips,
                             frame_context.spatial_tree,
                         )
-                        .unwrap_or(PictureRect::zero());
+                        .unwrap_or((PictureRect::zero(), PictureRect::zero()));
+                    backdrop_candidate.opaque_rect = h_rect;
+                    backdrop_candidate.opaque_v_rect = v_rect;
                 }
 
                 // We set the backdrop opaque_rect here, indicating the coverage area, which
@@ -3035,6 +3049,9 @@ impl TileCacheInstance {
                 // if it covers the visible rect.
                 if backdrop_candidate.opaque_rect.contains_box(&self.backdrop.opaque_rect) {
                     self.backdrop.opaque_rect = backdrop_candidate.opaque_rect;
+                }
+                if backdrop_candidate.opaque_v_rect.contains_box(&self.backdrop.opaque_v_rect) {
+                    self.backdrop.opaque_v_rect = backdrop_candidate.opaque_v_rect;
                 }
 
                 if let Some(kind) = backdrop_candidate.kind {
@@ -3204,13 +3221,13 @@ impl TileCacheInstance {
             let clipped_local_rect = self.local_rect
                 .intersection(&self.local_clip_rect)
                 .unwrap_or(PictureRect::zero());
-            if self.backdrop.opaque_rect.contains_box(&clipped_local_rect) {
+            if self.backdrop.contains_box(&clipped_local_rect) {
                 return SubpixelMode::Allow;
             }
         }
 
         // If we didn't find any valid opaque backdrop, no subpixel AA allowed
-        if self.backdrop.opaque_rect.is_empty() {
+        if self.backdrop.opaque_rect.is_empty() && self.backdrop.opaque_v_rect.is_empty() {
             return SubpixelMode::Deny;
         }
 
@@ -3524,27 +3541,31 @@ impl TileCacheInstance {
 
         // Register the opaque region of this tile cache as an occluder, which
         // is used later in the frame to occlude other tiles.
-        if !self.backdrop.opaque_rect.is_empty() {
+        if !self.backdrop.opaque_rect.is_empty() || !self.backdrop.opaque_v_rect.is_empty() {
             let z_id_backdrop = composite_state.z_generator.next();
 
-            let backdrop_rect = self.backdrop.opaque_rect
-                .intersection(&self.local_rect)
-                .and_then(|r| {
-                    r.intersection(&self.local_clip_rect)
-                });
+            for candidate_rect in [self.backdrop.opaque_rect, self.backdrop.opaque_v_rect] {
+                if candidate_rect.is_empty() {
+                    continue;
+                }
+                let backdrop_rect = candidate_rect
+                    .intersection(&self.local_rect)
+                    .and_then(|r| r.intersection(&self.local_clip_rect));
 
-            if let Some(backdrop_rect) = backdrop_rect {
-                let device_backdrop_rect = map_pic_to_root
-                    .map(&backdrop_rect)
-                    .expect("bug: unable to map backdrop to device space");
+                if let Some(backdrop_rect) = backdrop_rect {
+                    let device_backdrop_rect = map_pic_to_root
+                        .map(&backdrop_rect)
+                        .expect("bug: unable to map backdrop to device space");
 
-                // Since we register the entire backdrop rect, use the opaque z-id for the
-                // picture cache slice.
-                composite_state.register_occluder(
-                    z_id_backdrop,
-                    device_backdrop_rect,
-                    self.compositor_clip,
-                );
+                    composite_state.register_occluder(
+                        z_id_backdrop,
+                        device_backdrop_rect,
+                        self.compositor_clip,
+                    );
+                }
+                if self.backdrop.opaque_v_rect == self.backdrop.opaque_rect {
+                    break;
+                }
             }
         }
     }

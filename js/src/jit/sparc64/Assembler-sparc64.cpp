@@ -777,4 +777,31 @@ void Assembler::convertFloating(Register dest, FloatRegister src, bool single,
   bind(&done);
 }
 
+void Assembler::convertFloatingExactInt32(FloatRegister src, Register dest,
+                                          Register scratch, Label* fail,
+                                          bool single, bool negativeZeroCheck) {
+  MOZ_ASSERT(dest != scratch);
+  fpOp(single ? 0x81 : 0x82, D60, fa0, src);
+  fpOp(single ? 0x84 : 0x88, D62, fa0, D60);
+  fpCompare(src, D62, single);
+  branchFP(DoubleNotEqualOrUnordered, fail);
+  fmv_x_d(dest, D60);
+  sext_w(scratch, dest);
+  cmp(dest, scratch);
+  branchCC(NotEqual, fail);
+  if (negativeZeroCheck) {
+    Label done;
+    cmp(dest, 0);
+    branchCC(NotEqual, &done);
+    if (single) {
+      fmv_x_w(scratch, src);
+    } else {
+      fmv_x_d(scratch, src);
+    }
+    cmp(scratch, 0);
+    branchCC(Signed, fail);
+    bind(&done);
+  }
+}
+
 }  // namespace js::jit

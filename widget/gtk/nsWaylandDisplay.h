@@ -7,6 +7,8 @@
 
 #include <time.h>
 
+#include <atomic>
+
 // clang-format off
 // The protocol headers depend on declarations in mozwayland.h
 #include "mozilla/widget/mozwayland.h"
@@ -104,9 +106,10 @@ class nsWaylandDisplay {
   void RemovePointer();
 
   void SetShm(wl_shm* aShm);
-#ifdef MOZ_LOGGING
   void SetShmFormat(uint32_t aFormat);
-#endif
+  bool SupportsShmABGR8888() const {
+    return mSupportsShmABGR8888.load(std::memory_order_relaxed);
+  }
 
   void SetKeyboard(wl_keyboard* aKeyboard);
   wl_keyboard* GetKeyboard() { return mKeyboard; }
@@ -299,6 +302,7 @@ class nsWaylandDisplay {
   uint32_t mSupportedRanges[sSupportedRangesNum] = {};
 
   bool mIsPrimarySelectionEnabled = false;
+  std::atomic<bool> mSupportsShmABGR8888{false};
 
   AutoTArray<UniquePtr<MonitorConfig>, 4> mMonitors;
 };

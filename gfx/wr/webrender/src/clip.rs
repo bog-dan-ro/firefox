@@ -114,7 +114,7 @@ use crate::resource_cache::{ImageRequest, ResourceCache};
 use crate::space::{SpaceMapper, SpaceSnapper};
 use crate::space::SnapRounding;
 use crate::stroke::StrokedPathCache;
-use crate::util::{extract_inner_rect_safe, project_rect, MatrixHelpers, MaxRect, ScaleOffset};
+use crate::util::{extract_inner_rect_safe, extract_inner_rects_safe, project_rect, MatrixHelpers, MaxRect, ScaleOffset};
 use euclid::approxeq::ApproxEq;
 use std::{iter, ops, mem};
 use std::hash::{Hash, Hasher};
@@ -1829,6 +1829,61 @@ impl ClipStore {
         self.active_local_clip_rect = Some(local_clip_rect);
     }
 
+    pub fn get_inner_rects_for_clip_chain(
+        &self,
+        clip_chain: &ClipChainInstance,
+        clip_data_store: &ClipDataStore,
+        spatial_tree: &SpatialTree,
+    ) -> Option<(PictureRect, PictureRect)> {
+        let mut h_inner_rect = clip_chain.pic_coverage_rect;
+        let mut v_inner_rect = clip_chain.pic_coverage_rect;
+        let clip_instances = &self
+            .clip_node_instances[clip_chain.clips_range.to_range()];
+
+        for clip_instance in clip_instances {
+            if !clip_instance.flags.contains(ClipNodeFlags::SAME_COORD_SYSTEM) {
+                return None;
+            }
+
+            let clip_node = &clip_data_store[clip_instance.handle];
+
+            match clip_node.item.kind {
+                ClipItemKind::Rectangle { mode: ClipMode::ClipOut, .. } |
+                ClipItemKind::Border { .. } |
+                ClipItemKind::Image { .. } |
+                ClipItemKind::Path { .. } |
+                ClipItemKind::Stroke { .. } |
+                ClipItemKind::RoundedRectangle { mode: ClipMode::ClipOut, .. } => {
+                    return None;
+                }
+                ClipItemKind::Rectangle { mode: ClipMode::Clip, .. } => {}
+                ClipItemKind::RoundedRectangle { mode: ClipMode::Clip, radius, inset } => {
+                    let radius = clamped_radius(&radius, clip_instance.clip_rect.size());
+                    let (local_h, local_v) = match extract_inner_rects_safe(&clip_instance.clip_rect, &radius, &inset) {
+                        Some(rects) => rects,
+                        None => return None,
+                    };
+
+                    let mapper = SpaceMapper::new_with_target(
+                        clip_chain.pic_spatial_node_index,
+                        clip_instance.spatial_node_index,
+                        PictureRect::max_rect(),
+                        spatial_tree,
+                    );
+
+                    if let Some(pic_h) = mapper.map(&local_h) {
+                        h_inner_rect = h_inner_rect.intersection(&pic_h).unwrap_or(PictureRect::zero());
+                    }
+                    if let Some(pic_v) = mapper.map(&local_v) {
+                        v_inner_rect = v_inner_rect.intersection(&pic_v).unwrap_or(PictureRect::zero());
+                    }
+                }
+            }
+        }
+
+        Some((h_inner_rect, v_inner_rect))
+    }
+
     /// Given a clip-chain instance, return a safe rect within the visible region
     /// that can be assumed to be unaffected by clip radii. Returns None if it
     /// encounters any complex cases, just handling rounded rects in the same
@@ -2217,14 +2272,14 @@ impl ClipItemKind {
             None => return ClipResult::Reject,
         };
 
-        let (clip_rect, inner_rect, mode) = match *self {
+        let (clip_rect, inner_rects, mode) = match *self {
             ClipItemKind::Rectangle { mode } => {
-                (clip_rect, Some(clip_rect), mode)
+                (clip_rect, Some((clip_rect, clip_rect)), mode)
             }
             ClipItemKind::RoundedRectangle { ref radius, ref inset, mode } => {
                 let clamped = clamped_radius(radius, clip_rect.size());
-                let inner_clip_rect = extract_inner_rect_safe(&clip_rect, &clamped, &inset);
-                (clip_rect, inner_clip_rect, mode)
+                let inner_clip_rects = extract_inner_rects_safe(&clip_rect, &clamped, &inset);
+                (clip_rect, inner_clip_rects, mode)
             }
             ClipItemKind::Border { .. } |
             ClipItemKind::Image { .. } |
@@ -2234,8 +2289,10 @@ impl ClipItemKind {
             }
         };
 
-        if let Some(ref inner_clip_rect) = inner_rect {
-            if let Some(()) = projected_rect_contains(inner_clip_rect, transform, &visible_rect) {
+        if let Some((ref h_inner, ref v_inner)) = inner_rects {
+            if projected_rect_contains(h_inner, transform, &visible_rect).is_some() ||
+                projected_rect_contains(v_inner, transform, &visible_rect).is_some()
+            {
                 return match mode {
                     ClipMode::Clip => ClipResult::Accept,
                     ClipMode::ClipOut => ClipResult::Reject,

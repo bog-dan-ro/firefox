@@ -428,14 +428,9 @@ void MacroAssemblerSparc64Compat::convertDoubleToInt32(FloatRegister src,
                                                        Register dest,
                                                        Label* fail,
                                                        bool negativeZeroCheck) {
-  if (negativeZeroCheck) {
-    fmv_x_d(dest, src);
-    ma_b(dest, ImmWord(uintptr_t(1) << 63), fail, Equal, ShortJump);
-  }
   UseScratchRegisterScope temps(this);
   Register scratch = temps.Acquire();
-  Trunc_w_d(dest, src, scratch, true);
-  ma_b(scratch, Imm32(0), fail, Equal, ShortJump);
+  convertFloatingExactInt32(src, dest, scratch, fail, false, negativeZeroCheck);
 }
 
 void MacroAssemblerSparc64Compat::convertDoubleToPtr(FloatRegister src,
@@ -456,14 +451,9 @@ void MacroAssemblerSparc64Compat::convertDoubleToPtr(FloatRegister src,
 // the given snapshot. This function overwrites the scratch float register.
 void MacroAssemblerSparc64Compat::convertFloat32ToInt32(
     FloatRegister src, Register dest, Label* fail, bool negativeZeroCheck) {
-  if (negativeZeroCheck) {
-    fmv_x_w(dest, src);
-    ma_b(dest, Imm32(INT32_MIN), fail, Equal, ShortJump);
-  }
   UseScratchRegisterScope temps(this);
   Register scratch = temps.Acquire();
-  Trunc_w_s(dest, src, scratch, true);
-  ma_b(scratch, Imm32(0), fail, Equal, ShortJump);
+  convertFloatingExactInt32(src, dest, scratch, fail, true, negativeZeroCheck);
 }
 
 void MacroAssemblerSparc64Compat::convertFloat32ToDouble(FloatRegister src,

@@ -587,6 +587,9 @@ class Assembler : public AssemblerShared {
   void convertFloating(Register d, FloatRegister a, bool single, bool wide,
                        bool uns, FPURoundingMode mode,
                        Register status = InvalidReg, bool exact = false);
+  void convertFloatingExactInt32(FloatRegister src, Register dest,
+                                 Register scratch, Label* fail, bool single,
+                                 bool negativeZeroCheck);
   void roundFloating(FloatRegister, FloatRegister, bool, FPURoundingMode);
 
   void fcvt_d_w(FloatRegister d, Register a, FPURoundingMode = RNE) {

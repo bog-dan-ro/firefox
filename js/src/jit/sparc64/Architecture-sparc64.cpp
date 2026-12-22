@@ -20,16 +20,22 @@ void js::jit::FlushICache(void* code, size_t size) {
   if (!size) {
     return;
   }
-  uintptr_t start = uintptr_t(code);
-  uintptr_t last = (start + size - 1) & ~uintptr_t(7);
-  asm volatile("membar #Sync" ::: "memory");
-  for (uintptr_t p = start & ~uintptr_t(7);; p += 8) {
-    asm volatile("flush %0" : : "r"(p) : "memory");
-    if (p == last) {
-      break;
-    }
+  uintptr_t start = uintptr_t(code) & ~uintptr_t(7);
+  uintptr_t end = (uintptr_t(code) + size + 7) & ~uintptr_t(7);
+  uintptr_t p = start;
+  for (; end - p >= 32; p += 32) {
+    asm volatile(
+        "flush %0\n\t"
+        "flush %0 + 8\n\t"
+        "flush %0 + 16\n\t"
+        "flush %0 + 24"
+        :
+        : "r"(p)
+        : "memory");
   }
-  asm volatile("membar #Sync" ::: "memory");
+  for (; p < end; p += 8) {
+    asm volatile("flush %0" : : "r"(p) : "memory");
+  }
 }
 
 namespace js::jit {

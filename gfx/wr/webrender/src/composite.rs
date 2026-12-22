@@ -18,7 +18,7 @@ use crate::prim_store::DeferredResolve;
 use crate::visibility::PrimitiveDrawIndex;
 use crate::resource_cache::{ImageRequest, ResourceCache};
 use crate::segment::EdgeMask;
-use crate::util::{extract_inner_rect_safe, Preallocator, ScaleOffset};
+use crate::util::{extract_inner_rects_safe, Preallocator, ScaleOffset};
 use crate::tile_cache::PictureCacheDebugInfo;
 use crate::space::SpaceMapper;
 use std::{ops, os::raw::c_void, hash};
@@ -886,32 +886,39 @@ impl CompositeState {
         rect: DeviceRect,
         compositor_clip: Option<CompositorClipIndex>,
     ) {
-        let rect = match compositor_clip {
+        match compositor_clip {
             Some(clip_index) => {
                 let clip = self.get_compositor_clip(clip_index);
 
-                let inner_rect = match extract_inner_rect_safe(
+                let (h_inner, v_inner) = match extract_inner_rects_safe(
                     &clip.rect,
                     &clip.radius,
                     &SideOffsets2D::<f32, DevicePixel>::zero()
                 ) {
-                    Some(rect) => rect,
+                    Some(rects) => rects,
                     None => return,
                 };
 
-                match inner_rect.cast_unit().intersection(&rect) {
-                    Some(rect) => rect,
-                    None => return,
+                if let Some(h_rect) = h_inner.cast_unit().intersection(&rect) {
+                    let device_rect = h_rect.round().to_i32();
+                    if !device_rect.is_empty() {
+                        self.occluders.push(device_rect, z_id);
+                    }
+                }
+                if v_inner != h_inner {
+                    if let Some(v_rect) = v_inner.cast_unit().intersection(&rect) {
+                        let device_rect = v_rect.round().to_i32();
+                        if !device_rect.is_empty() {
+                            self.occluders.push(device_rect, z_id);
+                        }
+                    }
                 }
             }
             None => {
-                rect
+                let device_rect = rect.round().to_i32();
+                self.occluders.push(device_rect, z_id);
             }
-        };
-
-        let device_rect = rect.round().to_i32();
-
-        self.occluders.push(device_rect, z_id);
+        }
     }
 
     /// Push a compositor surface on to the list of tiles to be passed to the compositor

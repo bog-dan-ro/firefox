@@ -776,9 +776,52 @@ template <bool aSwapRB, bool aOpaqueAlpha, uint32_t aSrcRGBShift,
           uint32_t aSrcAShift, uint32_t aDstRGBShift, uint32_t aDstAShift>
 static void SwizzleChunkFallback(const uint8_t*& aSrc, uint8_t*& aDst,
                                  int32_t aLength) {
-  const uint8_t* end = aSrc + 4 * aLength;
-  do {
-    uint32_t rgba = *reinterpret_cast<const uint32_t*>(aSrc);
+  const uint8_t* __restrict__ src = aSrc;
+  uint8_t* __restrict__ dst = aDst;
+  const uint8_t* end = src + 4 * size_t(aLength);
+
+  if constexpr (std::endian::native == std::endian::big &&
+                sizeof(void*) == 8 && aSwapRB && aSrcRGBShift == 8 &&
+                aDstRGBShift == 8 && aSrcAShift == 0 && aDstAShift == 0) {
+    if (((uintptr_t(src) | uintptr_t(dst)) & 7u) == 0) {
+      constexpr uint64_t gaMask = 0x00ff00ff00ff00ffULL;
+      constexpr uint64_t rbMask = 0x0000ff000000ff00ULL;
+      constexpr uint64_t opqBits =
+          aOpaqueAlpha ? 0x000000ff000000ffULL : 0ULL;
+      while (end - src >= 32) {
+#if defined(__sparc__)
+        __builtin_prefetch(src + 256, 0, 1);
+#endif
+        const auto* __restrict__ s64 = reinterpret_cast<const uint64_t*>(src);
+        auto* __restrict__ d64 = reinterpret_cast<uint64_t*>(dst);
+        const uint64_t v0 = s64[0];
+        const uint64_t v1 = s64[1];
+        const uint64_t v2 = s64[2];
+        const uint64_t v3 = s64[3];
+        d64[0] = (v0 & gaMask) | opqBits | ((v0 >> 16) & rbMask) |
+                 ((v0 & rbMask) << 16);
+        d64[1] = (v1 & gaMask) | opqBits | ((v1 >> 16) & rbMask) |
+                 ((v1 & rbMask) << 16);
+        d64[2] = (v2 & gaMask) | opqBits | ((v2 >> 16) & rbMask) |
+                 ((v2 & rbMask) << 16);
+        d64[3] = (v3 & gaMask) | opqBits | ((v3 >> 16) & rbMask) |
+                 ((v3 & rbMask) << 16);
+        src += 32;
+        dst += 32;
+      }
+      while (end - src >= 8) {
+        const uint64_t v = *reinterpret_cast<const uint64_t*>(src);
+        *reinterpret_cast<uint64_t*>(dst) = (v & gaMask) | opqBits |
+                                            ((v >> 16) & rbMask) |
+                                            ((v & rbMask) << 16);
+        src += 8;
+        dst += 8;
+      }
+    }
+  }
+
+  while (src < end) {
+    uint32_t rgba = *reinterpret_cast<const uint32_t*>(src);
 
     if (aSwapRB) {
       // Handle R and B swaps by exchanging words and masking.
@@ -798,11 +841,13 @@ static void SwizzleChunkFallback(const uint8_t*& aSrc, uint8_t*& aDst,
       rgba |= 0xFF << aDstAShift;
     }
 
-    *reinterpret_cast<uint32_t*>(aDst) = rgba;
+    *reinterpret_cast<uint32_t*>(dst) = rgba;
 
-    aSrc += 4;
-    aDst += 4;
-  } while (aSrc < end);
+    src += 4;
+    dst += 4;
+  }
+  aSrc = src;
+  aDst = dst;
 }
 
 template <bool aSwapRB, bool aOpaqueAlpha, uint32_t aSrcRGBShift,
@@ -867,15 +912,59 @@ static void SwizzleCopy(const uint8_t* aSrc, int32_t aSrcGap, uint8_t* aDst,
 template <bool aOpaqueAlpha, uint32_t aSrcAShift, uint32_t aDstAShift>
 static void SwizzleChunkSwap(const uint8_t*& aSrc, uint8_t*& aDst,
                              int32_t aLength) {
-  const uint8_t* end = aSrc + 4 * aLength;
-  do {
-    // Use an endian swap to move the bytes, i.e. BGRA -> ARGB.
+  const uint8_t* __restrict__ src = aSrc;
+  uint8_t* __restrict__ dst = aDst;
+  const uint8_t* end = src + 4 * size_t(aLength);
+
+#if defined(__sparc__) && defined(__arch64__) && \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  if (((uintptr_t(src) | uintptr_t(dst)) & 7u) == 0) {
+    constexpr uint64_t opqWord = aOpaqueAlpha ? (0xFFu << aDstAShift) : 0u;
+    constexpr uint64_t opq64 = (opqWord << 32) | opqWord;
+    while (end - src >= 32) {
+      __builtin_prefetch(src + 256, 0, 1);
+      auto* __restrict__ d64 = reinterpret_cast<uint64_t*>(dst);
+      uint64_t v0, v1, v2, v3;
+      __asm__("ldxa [%1] 0x88, %0"
+              : "=r"(v0)
+              : "r"(src), "m"(*reinterpret_cast<const uint64_t*>(src)));
+      __asm__("ldxa [%1] 0x88, %0"
+              : "=r"(v1)
+              : "r"(src + 8), "m"(*reinterpret_cast<const uint64_t*>(src + 8)));
+      __asm__("ldxa [%1] 0x88, %0"
+              : "=r"(v2)
+              : "r"(src + 16),
+                "m"(*reinterpret_cast<const uint64_t*>(src + 16)));
+      __asm__("ldxa [%1] 0x88, %0"
+              : "=r"(v3)
+              : "r"(src + 24),
+                "m"(*reinterpret_cast<const uint64_t*>(src + 24)));
+      d64[0] = ((v0 << 32) | (v0 >> 32)) | opq64;
+      d64[1] = ((v1 << 32) | (v1 >> 32)) | opq64;
+      d64[2] = ((v2 << 32) | (v2 >> 32)) | opq64;
+      d64[3] = ((v3 << 32) | (v3 >> 32)) | opq64;
+      src += 32;
+      dst += 32;
+    }
+    while (end - src >= 8) {
+      uint64_t v;
+      __asm__("ldxa [%1] 0x88, %0"
+              : "=r"(v)
+              : "r"(src), "m"(*reinterpret_cast<const uint64_t*>(src)));
+      *reinterpret_cast<uint64_t*>(dst) = ((v << 32) | (v >> 32)) | opq64;
+      src += 8;
+      dst += 8;
+    }
+  }
+#endif
+
+  while (src < end) {
     uint32_t rgba;
 #if defined(__sparc__) && defined(__arch64__) && defined(__GNUC__) && \
     !defined(__clang__)
-    rgba = LittleEndian::readUint32(__builtin_assume_aligned(aSrc, 4));
+    rgba = LittleEndian::readUint32(__builtin_assume_aligned(src, 4));
 #else
-    rgba = *reinterpret_cast<const uint32_t*>(aSrc);
+    rgba = *reinterpret_cast<const uint32_t*>(src);
     if constexpr (std::endian::native == std::endian::little) {
       rgba = NativeEndian::swapToBigEndian(rgba);
     } else {
@@ -885,10 +974,12 @@ static void SwizzleChunkSwap(const uint8_t*& aSrc, uint8_t*& aDst,
     if (aOpaqueAlpha) {
       rgba |= 0xFF << aDstAShift;
     }
-    *reinterpret_cast<uint32_t*>(aDst) = rgba;
-    aSrc += 4;
-    aDst += 4;
-  } while (aSrc < end);
+    *reinterpret_cast<uint32_t*>(dst) = rgba;
+    src += 4;
+    dst += 4;
+  }
+  aSrc = src;
+  aDst = dst;
 }
 
 template <bool aOpaqueAlpha, uint32_t aSrcAShift, uint32_t aDstAShift>

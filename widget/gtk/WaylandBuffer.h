@@ -35,6 +35,8 @@ class WaylandBuffer {
   static RefPtr<WaylandBuffer> CreateSHM(
       const LayoutDeviceIntSize& aSize,
       RefPtr<widget::DRMFormat> aFormat = nullptr);
+  static RefPtr<WaylandBuffer> CreateSHMWithFourCC(
+      const LayoutDeviceIntSize& aSize, int32_t aFOURCCFormat);
 
   already_AddRefed<gfx::DrawTarget> Lock();
   void* GetImageData();
