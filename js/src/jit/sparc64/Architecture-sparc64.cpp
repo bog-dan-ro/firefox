@@ -20,20 +20,12 @@ void js::jit::FlushICache(void* code, size_t size) {
   if (!size) {
     return;
   }
-  uintptr_t start = uintptr_t(code) & ~uintptr_t(7);
-  uintptr_t end = (uintptr_t(code) + size + 7) & ~uintptr_t(7);
-  uintptr_t p = start;
-  for (; end - p >= 32; p += 32) {
-    asm volatile(
-        "flush %0\n\t"
-        "flush %0 + 8\n\t"
-        "flush %0 + 16\n\t"
-        "flush %0 + 24"
-        :
-        : "r"(p)
-        : "memory");
-  }
-  for (; p < end; p += 8) {
+  // V9 only promises that FLUSH covers a doubleword. UltraSPARC III snoops
+  // stores into its instruction cache, so once per 32-byte line is plenty.
+  static const uintptr_t step =
+      (getauxval(AT_HWCAP) & HWCAP_SPARC_ULTRA3) ? 32 : 8;
+  uintptr_t end = uintptr_t(code) + size;
+  for (uintptr_t p = uintptr_t(code) & ~(step - 1); p < end; p += step) {
     asm volatile("flush %0" : : "r"(p) : "memory");
   }
 }
