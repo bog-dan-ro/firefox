@@ -282,6 +282,9 @@ class NativeLayerWayland : public NativeLayer {
   bool IsRemoved() const { return mUsageCount == sLayerRemoved; }
   bool IsNew() const { return mUsageCount == sLayerAdded; }
 
+  // Called without any lock before the layers are committed.
+  virtual void PrepareFrontBuffer() {}
+
   LayerState* State() { return &mState; }
 
  protected:
@@ -395,6 +398,9 @@ class NativeLayerWaylandRender final : public NativeLayerWayland {
   bool CommitFrontBufferToScreenLocked(
       const widget::WaylandSurfaceLock& aProofOfLock) override;
   bool HasFrontBuffer() override { return mSurfaceHandler.HasContent(); }
+  void PrepareFrontBuffer() override {
+    mSurfaceHandler.PrepareDrawBuffer(mSurface);
+  }
   void PlacementUpdatedLocked(const widget::WaylandSurfaceLock& aProofOfLock,
                               const gfx::Matrix& aTransform,
                               const gfx::IntRect& aRect) override;

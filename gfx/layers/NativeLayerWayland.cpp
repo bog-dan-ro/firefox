@@ -616,6 +616,13 @@ void NativeLayerRootWayland::LogStatsLocked(
 #endif
 
 bool NativeLayerRootWayland::CommitToScreen() {
+  // Copy the pixels before the root surface is locked. The main thread needs
+  // the lock to handle frame callbacks, and is late with the next frame
+  // otherwise. Only this thread changes mSublayers.
+  for (const RefPtr<NativeLayerWayland>& layer : mSublayers) {
+    layer->PrepareFrontBuffer();
+  }
+
   WaylandSurfaceLock lock(mRootSurface);
 
   // Attach empty tmp buffer to root layer (nsWindow).

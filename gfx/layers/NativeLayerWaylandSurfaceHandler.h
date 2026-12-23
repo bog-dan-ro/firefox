@@ -126,6 +126,10 @@ class NativeLayerWaylandSurfaceHandler {
   bool SetRoundedClip(const Maybe<gfx::RoundedRect>& aClip);
   static gfx::IntRegion CornerRegion(const Maybe<gfx::RoundedRect>& aClip);
 
+  // Only works without GL. Copies the changed pixels to the buffer which will
+  // be committed. Has to be called on the thread which commits the layer.
+  void PrepareDrawBuffer(widget::WaylandSurface* aSurface);
+
   void CopyFrontBufferToFrameBuffer(
       const widget::WaylandSurfaceLock* aProofOfLock, GLuint aFB);
   gl::GLContext* gl();
@@ -140,6 +144,7 @@ class NativeLayerWaylandSurfaceHandler {
   bool CommitFrontBufferToScreenLocked(
       const widget::WaylandSurfaceLock* aProofOfLock);
   bool CommitDrawBuffer(const widget::WaylandSurfaceLock* aProofOfLock);
+  void AddDirtyRegion(const gfx::IntRegion& aRegion);
 
   gfx::IntSize mSize;
   gfx::IntRect mDisplayRect;
@@ -151,13 +156,16 @@ class NativeLayerWaylandSurfaceHandler {
   gfx::IntRegion mDirtyRegion;
 
   // Without GL the layer is painted to mDrawBuffer. Only the changed pixels are
-  // copied to one of mShmBuffers when it's committed, converted to the format
+  // copied to one of mShmBuffers before it's committed, converted to the format
   // of the compositor and with mRoundedClip applied.
   struct ShmBuffer {
     RefPtr<widget::WaylandBuffer> mBuffer;
     // Pixels which differ from mDrawBuffer.
     gfx::IntRegion mStaleRegion;
   };
+  // Returns the buffer which needs the fewest pixels to be copied.
+  ShmBuffer* GetShmBuffer(const widget::WaylandSurfaceLock* aProofOfLock);
+  bool UpdateShmBuffer(ShmBuffer& aTarget);
   RefPtr<gfx::DrawTarget> mDrawBuffer;
   bool mDrawBufferReady = false;
   AutoTArray<ShmBuffer, 2> mShmBuffers;

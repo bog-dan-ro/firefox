@@ -57,7 +57,7 @@ RefPtr<DrawTarget> NativeLayerWaylandSurfaceHandler::NextSurfaceAsDrawTarget(
       mDrawBuffer = mSurfacePoolHandle->ObtainDrawTarget(mSize);
     }
     // The layer may be painted several times before it's committed.
-    mDirtyRegion.OrWith(aUpdateRegion);
+    AddDirtyRegion(aUpdateRegion);
     return mDrawBuffer;
   }
   mDirtyRegion = aUpdateRegion;
@@ -291,18 +291,21 @@ bool NativeLayerWaylandSurfaceHandler::SetRoundedClip(
   if (changed.IsEmpty()) {
     return false;
   }
-  mDirtyRegion.OrWith(changed);
+  AddDirtyRegion(changed);
   return true;
 }
 
-bool NativeLayerWaylandSurfaceHandler::CommitDrawBuffer(
-    const widget::WaylandSurfaceLock* aProofOfLock) {
+void NativeLayerWaylandSurfaceHandler::AddDirtyRegion(
+    const IntRegion& aRegion) {
+  mDirtyRegion.OrWith(aRegion);
   for (auto& entry : mShmBuffers) {
-    entry.mStaleRegion.OrWith(mDirtyRegion);
+    entry.mStaleRegion.OrWith(aRegion);
   }
-  mDirtyRegion.SetEmpty();
+}
 
-  const bool swizzle = widget::WaylandDisplayGet()->UseShmABGR8888();
+NativeLayerWaylandSurfaceHandler::ShmBuffer*
+NativeLayerWaylandSurfaceHandler::GetShmBuffer(
+    const widget::WaylandSurfaceLock* aProofOfLock) {
   ShmBuffer* target = nullptr;
   uint64_t targetArea = 0;
   for (auto& entry : mShmBuffers) {
@@ -320,41 +323,73 @@ bool NativeLayerWaylandSurfaceHandler::CommitDrawBuffer(
     }
   }
   if (!target) {
+    const bool swizzle = widget::WaylandDisplayGet()->UseShmABGR8888();
     RefPtr<widget::WaylandBuffer> buffer = mSurfacePoolHandle->ObtainShmBuffer(
         mSize, swizzle ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_ARGB8888);
     if (!buffer || !buffer->GetImageData()) {
       gfxCriticalError() << "Failed to obtain buffer";
-      return false;
+      return nullptr;
     }
     target = mShmBuffers.AppendElement(
         ShmBuffer{std::move(buffer), IntRegion(IntRect({}, mSize))});
   }
+  return target;
+}
 
+bool NativeLayerWaylandSurfaceHandler::UpdateShmBuffer(ShmBuffer& aTarget) {
   IntRegion copyRegion;
-  copyRegion.And(target->mStaleRegion, mDisplayRect);
-  if (!copyRegion.IsEmpty()) {
-    uint8_t* src = nullptr;
-    IntSize size;
-    int32_t srcStride = 0;
-    SurfaceFormat format = SurfaceFormat::UNKNOWN;
-    if (!mDrawBuffer->LockBits(&src, &size, &srcStride, &format)) {
-      return false;
-    }
-    auto* dst = static_cast<uint8_t*>(target->mBuffer->GetImageData());
-    const int32_t dstStride = mSize.width * 4;
-    for (auto iter = copyRegion.RectIter(); !iter.Done(); iter.Next()) {
-      const IntRect r = iter.Get();
-      gfx::SwizzleData(src + r.y * srcStride + r.x * 4, srcStride, format,
-                       dst + r.y * dstStride + r.x * 4, dstStride,
-                       swizzle ? SurfaceFormat::R8G8B8A8 : format, r.Size());
-    }
-    if (mRoundedClip) {
-      ApplyRoundedClip(dst, dstStride, copyRegion, *mRoundedClip);
-    }
-    mDrawBuffer->ReleaseBits(src);
-    target->mStaleRegion.SubOut(copyRegion);
+  copyRegion.And(aTarget.mStaleRegion, mDisplayRect);
+  if (copyRegion.IsEmpty()) {
+    return true;
   }
 
+  uint8_t* src = nullptr;
+  IntSize size;
+  int32_t srcStride = 0;
+  SurfaceFormat format = SurfaceFormat::UNKNOWN;
+  if (!mDrawBuffer->LockBits(&src, &size, &srcStride, &format)) {
+    return false;
+  }
+  const bool swizzle = widget::WaylandDisplayGet()->UseShmABGR8888();
+  auto* dst = static_cast<uint8_t*>(aTarget.mBuffer->GetImageData());
+  const int32_t dstStride = mSize.width * 4;
+  for (auto iter = copyRegion.RectIter(); !iter.Done(); iter.Next()) {
+    const IntRect r = iter.Get();
+    gfx::SwizzleData(src + r.y * srcStride + r.x * 4, srcStride, format,
+                     dst + r.y * dstStride + r.x * 4, dstStride,
+                     swizzle ? SurfaceFormat::R8G8B8A8 : format, r.Size());
+  }
+  if (mRoundedClip) {
+    ApplyRoundedClip(dst, dstStride, copyRegion, *mRoundedClip);
+  }
+  mDrawBuffer->ReleaseBits(src);
+  aTarget.mStaleRegion.SubOut(copyRegion);
+  return true;
+}
+
+void NativeLayerWaylandSurfaceHandler::PrepareDrawBuffer(
+    widget::WaylandSurface* aSurface) {
+  if (!mDrawBufferReady || mDirtyRegion.IsEmpty()) {
+    return;
+  }
+  ShmBuffer* target = nullptr;
+  {
+    widget::WaylandSurfaceLock lock(aSurface);
+    target = GetShmBuffer(&lock);
+  }
+  // Only this thread attaches the buffer, so it stays free without the lock.
+  if (target) {
+    UpdateShmBuffer(*target);
+  }
+}
+
+bool NativeLayerWaylandSurfaceHandler::CommitDrawBuffer(
+    const widget::WaylandSurfaceLock* aProofOfLock) {
+  ShmBuffer* target = GetShmBuffer(aProofOfLock);
+  if (!target || !UpdateShmBuffer(*target)) {
+    return false;
+  }
+  mDirtyRegion.SetEmpty();
   mFrontBuffer = target->mBuffer;
   return true;
 }
