@@ -772,10 +772,6 @@ pub struct ExternalNativeSurface {
     pub used_this_frame: bool,
     /// The native compositor surface handle
     pub native_surface_id: NativeSurfaceId,
-    /// List of image keys, and current image generations, that are drawn in this surface.
-    /// The image generations are used to check if the compositor surface is dirty and
-    /// needs to be updated.
-    pub image_dependencies: [ImageDependency; 3],
 }
 
 /// Wrapper struct around an external surface descriptor with a little more information
@@ -2199,9 +2195,8 @@ impl TileCacheInstance {
         }
 
         // When using native compositing, we need to find an existing native surface
-        // handle to use, or allocate a new one. For existing native surfaces, we can
-        // also determine whether this needs to be updated, depending on whether the
-        // image generation(s) of the planes have changed since last composite.
+        // handle to use, or allocate a new one. The renderer determines whether the
+        // surface needs to be updated.
         let (native_surface_id, update_params) = if composite_state.compositor_kind.uses_native_tiles() {
             let native_surface_size = surface_size.to_i32();
 
@@ -2243,7 +2238,6 @@ impl TileCacheInstance {
                         ExternalNativeSurface {
                             used_this_frame: true,
                             native_surface_id,
-                            image_dependencies: [ImageDependency::INVALID; 3],
                         }
                     });
 
@@ -2263,24 +2257,9 @@ impl TileCacheInstance {
                         None
                     }
                     None => {
-                        // If the image dependencies match, there is no need to update
-                        // the backing native surface.
-                        match dependency {
-                            ExternalSurfaceDependency::Yuv{ image_dependencies, .. } => {
-                                if image_dependencies == native_surface.image_dependencies {
-                                    None
-                                } else {
-                                    Some(native_surface_size)
-                                }
-                            },
-                            ExternalSurfaceDependency::Rgb{ image_dependency, .. } => {
-                                if image_dependency == native_surface.image_dependencies[0] {
-                                    None
-                                } else {
-                                    Some(native_surface_size)
-                                }
-                            },
-                        }
+                        // The renderer skips the update if the surface shows the
+                        // same images already.
+                        Some(native_surface_size)
                     }
                 };
 

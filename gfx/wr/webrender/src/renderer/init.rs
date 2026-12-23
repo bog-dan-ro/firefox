@@ -772,6 +772,7 @@ pub fn create_webrender_instance(
         pending_texture_updates: Vec::new(),
         pending_texture_cache_updates: false,
         pending_native_surface_updates: Vec::new(),
+        drawn_external_surfaces: FastHashMap::default(),
         shaders,
         debug: debug::LazyInitializedDebugRenderer::new(),
         debug_flags: DebugFlags::empty(),

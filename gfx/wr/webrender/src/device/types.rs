@@ -235,7 +235,6 @@ impl ExternalTexture {
         }
     }
 
-    #[cfg(feature = "replay")]
     pub fn handle(&self) -> ExternalTextureHandle {
         ExternalTextureHandle(self.id as u64)
     }

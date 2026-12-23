@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 use api::units::*;
-use api::{ColorF, ImageBufferKind, ImageRendering, PremultipliedColorF};
+use api::{ColorF, ExternalTextureHandle, ImageBufferKind, ImageRendering, PremultipliedColorF};
 use crate::batch::BatchTextures;
 use crate::composite::{
     CompositeState, CompositeSurfaceFormat, CompositeTileSurface,
@@ -20,7 +20,7 @@ use crate::debug_item::DebugItem;
 use crate::segment::EdgeMask;
 use crate::device::{BlendMode, DrawTarget, LoadOp, RenderPassDescriptor, StoreOp};
 use crate::gpu_types::{CompositeInstance, ZBufferId};
-use crate::internal_types::{FastHashMap, TextureSource};
+use crate::internal_types::{FastHashMap, TextureSource, TextureSourceExternal};
 use crate::picture::ResolvedSurfaceTexture;
 use super::RenderResults;
 use crate::profiler::{self};
@@ -109,6 +109,10 @@ impl Renderer {
                 Some(params) => params,
                 None => continue,
             };
+            let image_dependencies = surface.color_data.image_dependencies();
+            if self.drawn_external_surfaces.get(&native_surface_id) == Some(&image_dependencies) {
+                continue;
+            }
 
             // When updating an external surface, the entire surface rect is used
             // for all of the draw, dirty, valid and clip rect parameters.
@@ -248,6 +252,19 @@ impl Renderer {
                 .compositor()
                 .unwrap()
                 .unbind();
+
+            // Draw the images again next time if one of them couldn't be locked.
+            let is_missing = textures.input.colors.iter().any(|source| match source {
+                TextureSource::External(TextureSourceExternal { ref index, .. }) => {
+                    self.texture_resolver.external_images[index].handle() == ExternalTextureHandle(0)
+                }
+                _ => false,
+            });
+            if is_missing {
+                self.drawn_external_surfaces.remove(&native_surface_id);
+            } else {
+                self.drawn_external_surfaces.insert(native_surface_id, image_dependencies);
+            }
         }
 
         self.gpu_profiler.finish_sampler(opaque_sampler);

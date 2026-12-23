@@ -303,6 +303,17 @@ pub enum ResolvedExternalSurfaceColorData {
     },
 }
 
+impl ResolvedExternalSurfaceColorData {
+    pub fn image_dependencies(&self) -> [ImageDependency; 3] {
+        match *self {
+            ResolvedExternalSurfaceColorData::Yuv { image_dependencies, .. } => image_dependencies,
+            ResolvedExternalSurfaceColorData::Rgb { image_dependency, .. } => {
+                [image_dependency, ImageDependency::INVALID, ImageDependency::INVALID]
+            }
+        }
+    }
+}
+
 /// An ExternalSurfaceDescriptor that has had image keys
 /// resolved to texture handles. This contains all the
 /// information that the compositor step in renderer
@@ -312,7 +323,7 @@ pub enum ResolvedExternalSurfaceColorData {
 pub struct ResolvedExternalSurface {
     pub color_data: ResolvedExternalSurfaceColorData,
     pub image_buffer_kind: ImageBufferKind,
-    // Update information for a native surface if it's dirty
+    // The native surface to draw the images into, unless it shows them already
     pub update_params: Option<(NativeSurfaceId, DeviceIntSize)>,
     /// If using external compositing, a user key for the client
     pub external_image_id: Option<ExternalImageId>,

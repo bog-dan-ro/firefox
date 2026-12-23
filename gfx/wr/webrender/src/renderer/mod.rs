@@ -54,6 +54,7 @@ use crate::batch::ClipMaskInstanceList;
 #[cfg(any(feature = "capture", feature = "replay"))]
 use crate::capture::{CaptureConfig, ExternalCaptureImage, PlainExternalImage};
 use crate::composite::{CompositeState, CompositeTileSurface};
+use crate::invalidation::compare::ImageDependency;
 use crate::composite::{CompositorKind, Compositor, NativeTileId};
 use crate::composite::{CompositorConfig, NativeSurfaceOperationDetails, NativeSurfaceId, NativeSurfaceOperation};
 #[cfg(feature = "debugger")]
@@ -729,6 +730,8 @@ pub struct Renderer {
     /// True if there are any TextureCacheUpdate pending.
     pending_texture_cache_updates: bool,
     pending_native_surface_updates: Vec<NativeSurfaceOperation>,
+    /// The images that were last drawn into the native surfaces of external surfaces.
+    drawn_external_surfaces: FastHashMap<NativeSurfaceId, [ImageDependency; 3]>,
     active_documents: FastHashMap<DocumentId, RenderedDocument>,
 
     shaders: Rc<RefCell<Shaders>>,
@@ -3657,6 +3660,7 @@ impl Renderer {
                         NativeSurfaceOperationDetails::DestroySurface { id } => {
                             let _existed = self.allocated_native_surfaces.remove(&id);
                             debug_assert!(_existed, "bug: removing unknown surface");
+                            self.drawn_external_surfaces.remove(&id);
                             compositor.destroy_surface(id);
                         }
                         NativeSurfaceOperationDetails::CreateTile { id } => {
@@ -3875,6 +3879,10 @@ impl Renderer {
             // See update_external_native_surfaces for more details.
             for surface in &frame.composite_state.external_surfaces {
                 if let Some((native_surface_id, size)) = surface.update_params {
+                    if self.drawn_external_surfaces.get(&native_surface_id)
+                        == Some(&surface.color_data.image_dependencies()) {
+                        continue;
+                    }
                     let surface_rect = size.into();
                     compositor.invalidate_tile(NativeTileId { surface_id: native_surface_id, x: 0, y: 0 }, surface_rect);
                 }
