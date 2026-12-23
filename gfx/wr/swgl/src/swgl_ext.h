@@ -271,7 +271,9 @@ static bool copyTextureLinear(S sampler, Float x, uint32_t fracy,
   const int64_t step = int64_t(stepX * (1 << SHIFT) / swgl_StepSize);
   int64_t pos = int64_t(x.x * (1 << SHIFT));
   const int64_t end = pos + step * (span - 1);
-  if (x.x < minX || float(end) > maxX * (1 << SHIFT) || step < 0 ||
+  // UltraSPARC III traps to convert large integers to float, so compare
+  // integers.
+  if (x.x < minX || end > int64_t(maxX * (1 << SHIFT)) || step < 0 ||
       (end >> (SHIFT + 7)) + 1 >= int64_t(sampler->width)) {
     return false;
   }
