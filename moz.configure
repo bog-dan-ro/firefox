@@ -170,16 +170,20 @@ def moz_dev_edition(dev_edition):
     return bool(dev_edition) or None
 
 
-set_config(
-    "MOZ_DIAGNOSTIC_ASSERT_ENABLED",
-    True,
-    when=moz_debug | milestone.is_nightly | moz_dev_edition,
+option(
+    "--enable-diagnostic-asserts",
+    default=moz_debug | milestone.is_nightly | moz_dev_edition,
+    help="{Enable|Disable} assertions which are fatal in pre-release builds",
 )
-set_define(
-    "MOZ_DIAGNOSTIC_ASSERT_ENABLED",
-    True,
-    when=moz_debug | milestone.is_nightly | moz_dev_edition,
-)
+
+
+@depends("--enable-diagnostic-asserts", moz_debug)
+def diagnostic_asserts(value, debug):
+    return bool(value or debug) or None
+
+
+set_config("MOZ_DIAGNOSTIC_ASSERT_ENABLED", diagnostic_asserts)
+set_define("MOZ_DIAGNOSTIC_ASSERT_ENABLED", diagnostic_asserts)
 
 option(
     "--with-debug-label",

@@ -361,7 +361,7 @@ MOZ_ALWAYS_INLINE void PoisonAlloc(void* alloc, uint8_t value, size_t bytes,
   // ~GCPtr in debug builds may have made parts of it inaccessible.
   SetMemCheckKind(alloc, bytes, kind);
 
-#if !(defined(NIGHTLY_BUILD) || defined(MOZ_DEV_EDITION) || defined(DEBUG))
+#if !(defined(MOZ_DIAGNOSTIC_ASSERT_ENABLED) || defined(DEBUG))
   // Limit poisoning in release builds.
   bytes = std::min(bytes, size_t(256));
 #endif
