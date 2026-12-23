@@ -84,11 +84,8 @@ void CacheWorkerRef::AddActor(ActorChild& aActor) {
 void CacheWorkerRef::RemoveActor(ActorChild& aActor) {
   NS_ASSERT_OWNINGTHREAD(CacheWorkerRef);
 
-#if defined(RELEASE_OR_BETA)
-  mActorList.RemoveElement(&aActor);
-#else
-  MOZ_DIAGNOSTIC_ASSERT(mActorList.RemoveElement(&aActor));
-#endif
+  [[maybe_unused]] const bool removed = mActorList.RemoveElement(&aActor);
+  MOZ_DIAGNOSTIC_ASSERT(removed);
 
   MOZ_ASSERT(!mActorList.Contains(&aActor));
 
