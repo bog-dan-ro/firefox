@@ -24,6 +24,10 @@
 #include <bit>
 #include <new>
 
+#if defined(__sparc__) && defined(__arch64__) && defined(__linux__)
+#  include <sys/auxv.h>
+#endif
+
 namespace mozilla {
 namespace gfx {
 
@@ -770,6 +774,50 @@ SwizzleRowFn UnpremultiplyRow(SurfaceFormat aSrcFormat,
  * Swizzling
  */
 
+#if defined(__sparc__) && defined(__arch64__) && defined(__linux__)
+// Swaps bytes 0 and 2 of each pixel in whole 64-byte blocks. Block stores do
+// not read the destination into the cache first, and need it 64-byte aligned.
+static void SwapRBBlocksVIS2(const uint8_t*& aSrc, uint8_t*& aDst,
+                             size_t aBlocks) {
+  MOZ_ASSERT(aBlocks && !(uintptr_t(aSrc) & 7) && !(uintptr_t(aDst) & 63));
+  __asm__ __volatile__(
+      "bmask %3, %%g0, %%g1\n"
+      "1:\n"
+      "prefetch [%0 + 320], 0\n"
+      "ldd [%0], %%f0\n"
+      "ldd [%0 + 8], %%f2\n"
+      "ldd [%0 + 16], %%f4\n"
+      "ldd [%0 + 24], %%f6\n"
+      "bshuffle %%f0, %%f0, %%f0\n"
+      "bshuffle %%f2, %%f2, %%f2\n"
+      "bshuffle %%f4, %%f4, %%f4\n"
+      "bshuffle %%f6, %%f6, %%f6\n"
+      "ldd [%0 + 32], %%f8\n"
+      "ldd [%0 + 40], %%f10\n"
+      "ldd [%0 + 48], %%f12\n"
+      "ldd [%0 + 56], %%f14\n"
+      "bshuffle %%f8, %%f8, %%f8\n"
+      "bshuffle %%f10, %%f10, %%f10\n"
+      "bshuffle %%f12, %%f12, %%f12\n"
+      "bshuffle %%f14, %%f14, %%f14\n"
+      "add %0, 64, %0\n"
+      "subcc %2, 1, %2\n"
+      "stda %%f0, [%1] 0xf0\n"
+      "bne,pt %%xcc, 1b\n"
+      " add %1, 64, %1\n"
+      "membar #Sync\n"
+      : "+r"(aSrc), "+r"(aDst), "+r"(aBlocks)
+      : "r"(uint64_t(0x21036547))
+      : "memory", "cc", "g1", "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+        "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15");
+}
+
+static bool HasVIS2() {
+  static const bool sHasVIS2 = getauxval(AT_HWCAP) & HWCAP_SPARC_VIS2;
+  return sHasVIS2;
+}
+#endif
+
 // Fallback swizzle implementation that uses shifting and masking to reorder
 // pixels.
 template <bool aSwapRB, bool aOpaqueAlpha, uint32_t aSrcRGBShift,
@@ -780,14 +828,31 @@ static void SwizzleChunkFallback(const uint8_t*& aSrc, uint8_t*& aDst,
   uint8_t* __restrict__ dst = aDst;
   const uint8_t* end = src + 4 * size_t(aLength);
 
-  if constexpr (std::endian::native == std::endian::big &&
-                sizeof(void*) == 8 && aSwapRB && aSrcRGBShift == 8 &&
-                aDstRGBShift == 8 && aSrcAShift == 0 && aDstAShift == 0) {
+  if constexpr (std::endian::native == std::endian::big && sizeof(void*) == 8 &&
+                aSwapRB && aSrcRGBShift == 8 && aDstRGBShift == 8 &&
+                aSrcAShift == 0 && aDstAShift == 0) {
     if (((uintptr_t(src) | uintptr_t(dst)) & 7u) == 0) {
       constexpr uint64_t gaMask = 0x00ff00ff00ff00ffULL;
       constexpr uint64_t rbMask = 0x0000ff000000ff00ULL;
-      constexpr uint64_t opqBits =
-          aOpaqueAlpha ? 0x000000ff000000ffULL : 0ULL;
+      constexpr uint64_t opqBits = aOpaqueAlpha ? 0x000000ff000000ffULL : 0ULL;
+#if defined(__sparc__) && defined(__arch64__) && defined(__linux__)
+      if constexpr (!aOpaqueAlpha) {
+        if (end - src >= 256 && HasVIS2()) {
+          while (uintptr_t(dst) & 63) {
+            const uint64_t v = *reinterpret_cast<const uint64_t*>(src);
+            *reinterpret_cast<uint64_t*>(dst) =
+                (v & gaMask) | ((v >> 16) & rbMask) | ((v & rbMask) << 16);
+            src += 8;
+            dst += 8;
+          }
+          const uint8_t* blockSrc = src;
+          uint8_t* blockDst = dst;
+          SwapRBBlocksVIS2(blockSrc, blockDst, size_t(end - src) / 64);
+          src = blockSrc;
+          dst = blockDst;
+        }
+      }
+#endif
       while (end - src >= 32) {
 #if defined(__sparc__)
         __builtin_prefetch(src + 256, 0, 1);
