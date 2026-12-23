@@ -14,10 +14,13 @@ use crate::internal_types::FastHashMap;
 use crate::prim_store::PrimitiveScratchBuffer;
 use crate::space::SpaceMapper;
 use crate::invalidation::{InvalidationReason, PrimitiveCompareResult};
-use crate::invalidation::cached_surface::{PrimitiveDescriptor, PrimitiveDependencyIndex};
+use crate::invalidation::cached_surface::{changed_area, DIRTY_MARGIN, PrimitiveDescriptor, PrimitiveDependencyIndex};
 use crate::invalidation::compare::{PrimitiveComparer, PrimitiveComparisonKey};
 use crate::visibility::FrameVisibilityContext;
 use std::mem;
+
+/// How far to look for a primitive that was moved by added or removed ones.
+const MAX_LOOKAHEAD: usize = 256;
 
 
 /// Details for a node in a quadtree that tracks dirty rects for a tile.
@@ -392,43 +395,85 @@ impl TileNode {
                 }
             }
             TileNodeKind::Leaf { ref prev_indices, ref curr_indices, ref mut dirty_tracker, .. } => {
-                // If the index buffers are of different length, they must be different
-                if prev_indices.len() == curr_indices.len() {
-                    // Walk each index buffer, comparing primitives
-                    for (prev_index, curr_index) in prev_indices.iter().zip(curr_indices.iter()) {
-                        let i0 = prev_index.0 as usize;
-                        let i1 = curr_index.0 as usize;
+                let mut compare = |prev_index: PrimitiveDependencyIndex, curr_index: PrimitiveDependencyIndex| {
+                    // Cache the result in a hash map to save comparisons in other tree nodes.
+                    *compare_cache
+                        .entry(PrimitiveComparisonKey { prev_index, curr_index })
+                        .or_insert_with(|| {
+                            prim_comparer.compare_prim(
+                                &prev_prims[prev_index.0 as usize],
+                                &curr_prims[curr_index.0 as usize],
+                            )
+                        })
+                };
 
-                        // Compare the primitives, caching the result in a hash map
-                        // to save comparisons in other tree nodes.
-                        let key = PrimitiveComparisonKey {
-                            prev_index: *prev_index,
-                            curr_index: *curr_index,
-                        };
-
-                        let prim_compare_result = *compare_cache
-                            .entry(key)
-                            .or_insert_with(|| {
-                                let prev = &prev_prims[i0];
-                                let curr = &curr_prims[i1];
-                                prim_comparer.compare_prim(prev, curr)
-                            });
-
-                        // If not the same, mark this node as dirty and update the dirty rect
-                        if prim_compare_result != PrimitiveCompareResult::Equal {
-                            if invalidation_reason.is_none() {
-                                *invalidation_reason = Some(InvalidationReason::Content);
+                // Match the primitives of both lists in order. A pixel outside of the
+                // area of all unmatched primitives is covered by the same primitives in
+                // the same order as before, so it doesn't change.
+                let mut dirty = PictureBox2D::zero();
+                let (mut i, mut j) = (0, 0);
+                while i < prev_indices.len() || j < curr_indices.len() {
+                    if dirty.contains_box(&self.rect) {
+                        break;
+                    }
+                    let prev = prev_indices.get(i).map(|index| &prev_prims[index.0 as usize]);
+                    let curr = curr_indices.get(j).map(|index| &curr_prims[index.0 as usize]);
+                    let (skip_prev, skip_curr) = match (prev, curr) {
+                        (Some(prev), Some(curr)) => {
+                            match compare(prev_indices[i], curr_indices[j]) {
+                                PrimitiveCompareResult::Equal => {
+                                    i += 1;
+                                    j += 1;
+                                    continue;
+                                }
+                                PrimitiveCompareResult::Coverage => {
+                                    dirty = dirty.union(
+                                        &changed_area(&prev.prim_clip_box, &curr.prim_clip_box)
+                                    );
+                                    i += 1;
+                                    j += 1;
+                                    continue;
+                                }
+                                _ if prev.prim_uid == curr.prim_uid => (1, 1),
+                                _ => {
+                                    // Find the nearest place where the lists match again.
+                                    let in_prev = prev_indices[i ..].iter().take(MAX_LOOKAHEAD)
+                                        .position(|index| prev_prims[index.0 as usize].prim_uid == curr.prim_uid);
+                                    let in_curr = curr_indices[j ..].iter().take(MAX_LOOKAHEAD)
+                                        .position(|index| curr_prims[index.0 as usize].prim_uid == prev.prim_uid);
+                                    match (in_prev, in_curr) {
+                                        (Some(p), Some(c)) if p <= c => (p, 0),
+                                        (Some(p), None) => (p, 0),
+                                        (_, Some(c)) => (0, c),
+                                        (None, None) => (1, 1),
+                                    }
+                                }
                             }
-                            *dirty_rect = self.rect.union(dirty_rect);
-                            *dirty_tracker = *dirty_tracker | 1;
-                            break;
                         }
+                        _ => (prev_indices.len() - i, curr_indices.len() - j),
+                    };
+                    for index in &prev_indices[i .. i + skip_prev] {
+                        dirty = dirty.union(&prev_prims[index.0 as usize].prim_clip_box);
                     }
-                } else {
+                    for index in &curr_indices[j .. j + skip_curr] {
+                        dirty = dirty.union(&curr_prims[index.0 as usize].prim_clip_box);
+                    }
+                    i += skip_prev;
+                    j += skip_curr;
+                }
+
+                if !dirty.is_empty() {
+                    dirty = dirty.inflate(DIRTY_MARGIN, DIRTY_MARGIN);
+                }
+                if let Some(dirty) = dirty.intersection(&self.rect).filter(|r| !r.is_empty()) {
                     if invalidation_reason.is_none() {
-                        *invalidation_reason = Some(InvalidationReason::PrimCount);
+                        *invalidation_reason = Some(if prev_indices.len() == curr_indices.len() {
+                            InvalidationReason::Content
+                        } else {
+                            InvalidationReason::PrimCount
+                        });
                     }
-                    *dirty_rect = self.rect.union(dirty_rect);
+                    *dirty_rect = dirty.union(dirty_rect);
                     *dirty_tracker = *dirty_tracker | 1;
                 }
             }

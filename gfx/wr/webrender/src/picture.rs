@@ -1881,13 +1881,17 @@ fn prepare_tiled_picture_surface(
 
             // Ensure - again - that the dirty rect doesn't extend outside the local valid rect,
             // as the tile could have been invalidated since the first computation.
-            tile.cached_surface.local_dirty_rect = tile.cached_surface.local_dirty_rect
+            // The area is cleared in whole device pixels, so draw all of them.
+            let surface = &frame_state.surfaces[surface_index.0];
+            tile.cached_surface.local_dirty_rect = surface
+                .device_to_picture_rect(
+                    &surface.map_to_device_rect(&tile.cached_surface.local_dirty_rect).round_out()
+                )
                 .intersection(&tile.cached_surface.current_descriptor.local_valid_rect)
                 .unwrap_or_else(|| { tile.cached_surface.is_valid = true; PictureRect::zero() });
 
             surface_device_dirty_rect = surface_device_dirty_rect.union(
-                &frame_state.surfaces[surface_index.0]
-                    .map_to_device_rect(&tile.cached_surface.local_dirty_rect),
+                &surface.map_to_device_rect(&tile.cached_surface.local_dirty_rect),
             );
 
             if tile.cached_surface.is_valid {

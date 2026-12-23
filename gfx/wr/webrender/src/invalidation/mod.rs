@@ -123,6 +123,8 @@ pub enum PrimitiveCompareResult {
     Equal,
     /// Something in the PrimitiveDescriptor was different
     Descriptor,
+    /// Only the visible area of the primitive changed
+    Coverage,
     /// A clip corner changed (vert range values differ)
     Clip,
     /// An image dependency was dirty

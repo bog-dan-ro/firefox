@@ -439,6 +439,7 @@ impl Tile {
         info: &PrimitiveDependencyInfo,
         corners_cache: &CornersCache,
         prim_clamp_to_tile: bool,
+        coverage_only_clips: bool,
     ) {
         // If this tile isn't currently visible, we don't want to update the dependencies
         // for this tile, as an optimization, since it won't be drawn anyway.
@@ -451,6 +452,7 @@ impl Tile {
             info,
             corners_cache,
             prim_clamp_to_tile,
+            coverage_only_clips,
             &self.local_raster_rect,
             local_rect,
         );
@@ -2495,6 +2497,14 @@ impl TileCacheInstance {
             prim_instance.kind,
             PrimitiveKind::Rectangle { .. }
         );
+        // The content of pictures can depend on how they are clipped, e.g. with
+        // filters.
+        let coverage_only_clips = on_picture_surface && !matches!(
+            prim_instance.kind,
+            PrimitiveKind::Picture { .. } |
+            PrimitiveKind::BackdropCapture { .. } |
+            PrimitiveKind::BackdropRender { .. }
+        );
 
         let mut sub_slice_index = self.sub_slices.len() - 1;
 
@@ -3163,6 +3173,7 @@ impl TileCacheInstance {
                     &prim_info,
                     &self.corners_cache,
                     prim_clamp_to_tile,
+                    coverage_only_clips,
                 );
             }
         }

@@ -170,7 +170,8 @@ impl<'a> PrimitiveComparer<'a> {
         let curr_end = (curr_range.offset + curr_range.count) as usize;
         let curr_verts = &self.curr.vert_data[curr_range.offset as usize .. curr_end];
 
-        if prev_verts != curr_verts {
+        let same_coverage = prev_verts == curr_verts;
+        if !same_coverage && !(prev_desc.coverage_only_clips && curr_desc.coverage_only_clips) {
             return PrimitiveCompareResult::Descriptor;
         }
 
@@ -256,6 +257,10 @@ impl<'a> PrimitiveComparer<'a> {
             }
         }
 
-        PrimitiveCompareResult::Equal
+        if same_coverage {
+            PrimitiveCompareResult::Equal
+        } else {
+            PrimitiveCompareResult::Coverage
+        }
     }
 }

@@ -98,6 +98,7 @@ impl CachedSurface {
         info: &PrimitiveDependencyInfo,
         corners_cache: &CornersCache,
         prim_clamp_to_tile: bool,
+        coverage_only_clips: bool,
         local_raster_rect: &RasterRect,
         local_tile_rect: PictureRect,
     ) {
@@ -135,16 +136,18 @@ impl CachedSurface {
 
         // Push raster-space corners into this tile's vert_data, clamping if requested.
         let vert_data = &mut self.current_descriptor.vert_data;
-        let (prim_corners, coverage_corners) = if prim_clamp_to_tile {
-            (
-                corners_cache.push_verts_clamped(info.prim_scratch, local_raster_rect, vert_data),
-                corners_cache.push_verts_clamped(info.cov_scratch, local_raster_rect, vert_data),
-            )
+        let prim_corners = if prim_clamp_to_tile {
+            corners_cache.push_verts_clamped(info.prim_scratch, local_raster_rect, vert_data)
         } else {
-            (
-                corners_cache.push_verts(info.prim_scratch, vert_data),
-                corners_cache.push_verts(info.cov_scratch, vert_data),
-            )
+            corners_cache.push_verts(info.prim_scratch, vert_data)
+        };
+        // Only the two corners of an axis aligned rect can be clamped without
+        // losing changes inside of the tile.
+        let coverage_only_clips = coverage_only_clips && info.cov_scratch.count == 2;
+        let coverage_corners = if prim_clamp_to_tile || coverage_only_clips {
+            corners_cache.push_verts_clamped(info.cov_scratch, local_raster_rect, vert_data)
+        } else {
+            corners_cache.push_verts(info.cov_scratch, vert_data)
         };
 
         // Update the tile descriptor, used for tile comparison during scene swaps.
@@ -209,6 +212,7 @@ impl CachedSurface {
             prim_uid: info.prim_uid,
             prim_corners,
             coverage_corners,
+            coverage_only_clips,
         });
 
         // Add this primitive to the dirty rect quadtree.
@@ -275,10 +279,15 @@ impl CachedSurface {
         if ctx.invalidate_all {
             self.invalidate(None, InvalidationReason::ScaleChanged);
         }
-        // TODO(gw): We can avoid invalidating the whole tile in some cases here,
-        //           but it should be a fairly rare invalidation case.
-        if self.current_descriptor.local_valid_rect != self.prev_descriptor.local_valid_rect {
-            self.invalidate(None, InvalidationReason::ValidRectChanged);
+        // The pixels in the previous valid rect are still valid. Scrolling moves
+        // the edge of the display port over the tiles, so only draw what is new.
+        let prev_valid_rect = self.prev_descriptor.local_valid_rect;
+        let valid_rect = self.current_descriptor.local_valid_rect;
+        if valid_rect != prev_valid_rect {
+            self.invalidate(
+                Some(changed_area(&prev_valid_rect, &valid_rect)),
+                InvalidationReason::ValidRectChanged,
+            );
             state.composite_state.dirty_rects_are_valid = false;
         }
     }
@@ -416,6 +425,9 @@ pub struct PrimitiveDescriptor {
     pub prim_corners: VertRange,
     /// Range into vert_data for the coverage rect corners (prim ∩ clip).
     pub coverage_corners: VertRange,
+    /// Whether the coverage only decides which pixels of the primitive are
+    /// drawn, but not their color.
+    pub coverage_only_clips: bool,
 }
 
 
@@ -486,4 +498,33 @@ impl CachedSurfaceDescriptor {
         self.dep_data.clear();
         self.vert_data.clear();
     }
+}
+
+/// Snapping and anti-aliasing can draw slightly outside of the rect of a primitive.
+pub const DIRTY_MARGIN: f32 = 2.0;
+
+/// Bounds of the area that is only in one of two rects, including the pixels at
+/// the edge between them.
+pub fn changed_area(a: &PictureBox2D, b: &PictureBox2D) -> PictureBox2D {
+    let common = match a.intersection(b) {
+        Some(common) if !common.is_empty() => common,
+        _ => return a.union(b),
+    };
+    let mut area = a.union(b);
+    let same_x = a.min.x == b.min.x && a.max.x == b.max.x;
+    let same_y = a.min.y == b.min.y && a.max.y == b.max.y;
+    if same_x && !same_y {
+        if a.min.y == b.min.y {
+            area.min.y = common.max.y - DIRTY_MARGIN;
+        } else if a.max.y == b.max.y {
+            area.max.y = common.min.y + DIRTY_MARGIN;
+        }
+    } else if same_y && !same_x {
+        if a.min.x == b.min.x {
+            area.min.x = common.max.x - DIRTY_MARGIN;
+        } else if a.max.x == b.max.x {
+            area.max.x = common.min.x + DIRTY_MARGIN;
+        }
+    }
+    area
 }
