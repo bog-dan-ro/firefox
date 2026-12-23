@@ -955,6 +955,16 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
       interp += interpSlope;
     }
 
+    // Only for vertical edges
+    void skipRows(float rows) { interp += rows * interpSlope; }
+
+    bool has_same_slopes(const Edge& other) const {
+      return xSlope == 0.0f && other.xSlope == 0.0f &&
+             !test_any(interpSlope.x != other.interpSlope.x) &&
+             !test_any(interpSlope.y != other.interpSlope.y) &&
+             !test_any(interpSlope.z != other.interpSlope.z);
+    }
+
     float cur_x() const { return x; }
     float x_slope() const { return xSlope; }
   };
@@ -977,6 +987,17 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
   DepthRun* fdepth = depthtex.buf != nullptr
                          ? (DepthRun*)depthtex.sample_ptr(0, int(y))
                          : nullptr;
+  // Between vertical edges with the same interpolant slopes, all rows have the
+  // same span and step. That is common, e.g. for glyphs. Then only advance the
+  // interpolants at the start of the span, and leave the edges alone. Clip
+  // distances are read from the edges though.
+  bool uniformRows =
+      !vertex_shader->use_clip_distance() && left.has_same_slopes(right);
+  bool rowReady = false;
+  float edgeY = y;
+  int rowStart = 0;
+  Interpolants rowStep;
+  Interpolants rowInterp;
   // Loop along advancing Ys, rasterizing spans at each row. The bottom edge
   // runs from l1 to r1 in vertex order. Rows are only rounded outward past an
   // anti-aliased horizontal bottom edge: the row holding a bottom vertex is
@@ -987,11 +1008,17 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
   // Ensure we don't rasterize out edge bounds
   FloatRange clipSpan =
       clipRect.x_range().clip(x_range(l0, l1).merge(x_range(r0, r1)));
+  IntRange rowSpan = clipSpan.clip({left.x, right.x}).round();
   for (;;) {
     // Check if we maybe passed edge ends or outside clip rect...
     if (y > checkY) {
       // If we're outside the clip rect, we're done.
       if (y > clipRect.y1) break;
+      if (uniformRows) {
+        // Only one of the edges may be replaced below
+        left.skipRows(y - edgeY);
+        right.skipRows(y - edgeY);
+      }
       // Helper to find the next non-duplicate vertex that doesn't loop back.
 #define STEP_EDGE(y, e0i, e0, e1i, e1, STEP_POINT, end)     \
   do {                                                      \
@@ -1019,17 +1046,24 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
         (flipped ? left : right) =
             Edge(y, r0, r1, interp_outs[r0i], interp_outs[r1i], r0i);
       }
+      uniformRows =
+          !vertex_shader->use_clip_distance() && left.has_same_slopes(right);
+      rowReady = false;
+      edgeY = y;
       // Reset the clip bounds for the new edges
       clipSpan =
           clipRect.x_range().clip(x_range(l0, l1).merge(x_range(r0, r1)));
+      rowSpan = clipSpan.clip({left.x, right.x}).round();
       // Reset check condition for next time around.
       bottom = row_extremity(l1, l1i, r1, r1i, r1i, 1.0e6f);
       checkY = min(ceil(min(l1.y, r1.y) - bottom.round), clipRect.y1);
     }
 
     // Calculate a potentially AA'd span and check if it is non-empty.
-    IntRange span = aa_span(fbuf, left, right, clipSpan,
-                            aa_row_coverage(y, top.edgeY, bottom.edgeY));
+    IntRange span = uniformRows && !(swgl_ClipFlags & SWGL_CLIP_FLAG_AA)
+                        ? rowSpan
+                        : aa_span(fbuf, left, right, clipSpan,
+                                  aa_row_coverage(y, top.edgeY, bottom.edgeY));
     if (span.len() > 0) {
       // If user clip planes are enabled, use them to bound the current span.
       if (vertex_shader->use_clip_distance()) {
@@ -1085,7 +1119,7 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
       // Initialize fragment shader interpolants to current span position.
       fragment_shader->gl_FragCoord.x = init_interp(span.start + 0.5f, 1);
       fragment_shader->gl_FragCoord.y = y;
-      {
+      if (!rowReady || span.start != rowStart) {
         // Change in interpolants is difference between current right and left
         // edges per the change in right and left X. If the left and right X
         // positions are extremely close together, then avoid stepping the
@@ -1093,11 +1127,17 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
         float stepWidth = right.x - left.x;
         float stepScale = 1.0f / stepWidth;
         if (!isfinite(stepWidth) || !isfinite(stepScale)) stepScale = 0.0f;
-        Interpolants step = (right.interp - left.interp) * stepScale;
+        rowStep = (right.interp - left.interp) * stepScale;
         // Advance current interpolants to X at start of span.
-        Interpolants o = left.interp + step * (span.start + 0.5f - left.x);
-        fragment_shader->init_span(&o, &step);
+        rowInterp = left.interp + rowStep * (span.start + 0.5f - left.x);
+        if (uniformRows) {
+          // The edges are not advanced, so add the rows since their start.
+          rowInterp += (y - edgeY) * left.interpSlope;
+          rowStart = span.start;
+          rowReady = true;
+        }
       }
+      fragment_shader->init_span(&rowInterp, &rowStep);
       clipRect.set_clip_mask(span.start, y, buf);
       if (!use_discard) {
         // Fast paths for the case where fragment discard is not used.
@@ -1126,8 +1166,12 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
   next_span:
     // Advance Y and edge interpolants to next row.
     y++;
-    left.nextRow();
-    right.nextRow();
+    if (uniformRows) {
+      if (rowReady) rowInterp += left.interpSlope;
+    } else {
+      left.nextRow();
+      right.nextRow();
+    }
     // Advance buffers to next row.
     fbuf += colortex.stride() / sizeof(P);
     fdepth += depthtex.stride() / sizeof(DepthRun);
