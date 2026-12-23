@@ -184,6 +184,10 @@ pub struct SwTile {
     y: i32,
     fbo_id: u32,
     color_id: u32,
+    /// The pixels of the whole tile, if there is no native compositor which has
+    /// them. They aren't packed to the size of the valid rect because they have
+    /// to stay in place when it changes, only the difference is drawn then.
+    pixels: Vec<u32>,
     valid_rect: DeviceIntRect,
     /// Composition of tiles must be ordered such that any tiles that may overlap
     /// an invalidated tile in an earlier surface only get drawn after that tile
@@ -205,6 +209,7 @@ impl SwTile {
             y,
             fbo_id: 0,
             color_id: 0,
+            pixels: Vec::new(),
             valid_rect: DeviceIntRect::zero(),
             overlaps: Cell::new(0),
             invalid: Cell::new(false),
@@ -1241,7 +1246,17 @@ impl SwCompositor {
         }
     }
 
+    /// Wait for the SwComposite thread if it may still read the pixels of a tile.
+    fn wait_for_tile(composite_thread: &Option<Arc<SwCompositeThread>>, tile: &SwTile) {
+        if let Some(ref composite_thread) = *composite_thread {
+            if tile.graph_node.get().has_job.load(Ordering::SeqCst) {
+                composite_thread.wait_for_composites(false);
+            }
+        }
+    }
+
     fn deinit_tile(&self, tile: &SwTile) {
+        Self::wait_for_tile(&self.composite_thread, tile);
         self.gl.delete_framebuffers(&[tile.fbo_id]);
         self.gl.delete_textures(&[tile.color_id]);
     }
@@ -1794,12 +1809,16 @@ impl Compositor for SwCompositor {
                         stride = tile_info.stride;
                         buf = tile_info.data;
                     }
-                } else if let Some(ref composite_thread) = self.composite_thread {
+                } else {
                     // Check if the tile is currently in use before proceeding to modify it.
-                    if tile.graph_node.get().has_job.load(Ordering::SeqCst) {
-                        // Need to wait for the SwComposite thread to finish any queued jobs.
-                        composite_thread.wait_for_composites(false);
+                    Self::wait_for_tile(&self.composite_thread, tile);
+                    let tile_size = surface.tile_size;
+                    if tile.pixels.is_empty() {
+                        tile.pixels = vec![0; tile_size.area() as usize];
                     }
+                    let start = valid_rect.min.y * tile_size.width + valid_rect.min.x;
+                    stride = tile_size.width * 4;
+                    buf = tile.pixels[start as usize ..].as_mut_ptr().cast();
                 }
                 self.gl.set_texture_buffer(
                     tile.color_id,
