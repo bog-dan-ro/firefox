@@ -93,6 +93,7 @@ static constexpr Register RegExpExecTestStringReg = CallTempReg1;
 static constexpr Register RegExpSearcherRegExpReg = CallTempReg0;
 static constexpr Register RegExpSearcherStringReg = CallTempReg1;
 static constexpr Register RegExpSearcherLastIndexReg = CallTempReg2;
+static constexpr Register RegExpUseGlobalModeCacheReg = CallTempReg4;
 static constexpr Register BailoutStubHandlerReg = CallTempReg0;
 
 static constexpr Register ABINonArgReg0 = l0;
