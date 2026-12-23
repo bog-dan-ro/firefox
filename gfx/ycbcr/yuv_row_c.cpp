@@ -38,10 +38,10 @@ static inline void YuvPixel(uint8_t y,
   r >>= 6;
   a >>= 6;
 
-  *reinterpret_cast<uint32_t*>(rgb_buf) = (packuswb(b)) |
-                                          (packuswb(g) << 8) |
-                                          (packuswb(r) << 16) |
-                                          (packuswb(a) << 24);
+  rgb_buf[0] = packuswb(b);
+  rgb_buf[1] = packuswb(g);
+  rgb_buf[2] = packuswb(r);
+  rgb_buf[3] = packuswb(a);
 }
 
 void FastConvertYUVToRGB32Row_C(const uint8_t* y_buf,
