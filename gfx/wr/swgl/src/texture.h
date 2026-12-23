@@ -82,11 +82,18 @@ SI T clamp2D(T P, S sampler) {
 
 SI float to_float(uint32_t x) { return x * (1.f / 255.f); }
 
+// Pixels are stored as BGRA bytes, so the shifts depend on endianness.
 SI vec4 pixel_to_vec4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   U32 pixels = {a, b, c, d};
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   return vec4(cast((pixels >> 16) & 0xFF), cast((pixels >> 8) & 0xFF),
               cast(pixels & 0xFF), cast(pixels >> 24)) *
          (1.0f / 255.0f);
+#else
+  return vec4(cast((pixels >> 8) & 0xFF), cast((pixels >> 16) & 0xFF),
+              cast(pixels >> 24), cast(pixels & 0xFF)) *
+         (1.0f / 255.0f);
+#endif
 }
 
 SI vec4 pixel_float_to_vec4(Float a, Float b, Float c, Float d) {
@@ -100,7 +107,11 @@ SI ivec4 pixel_int_to_ivec4(I32 a, I32 b, I32 c, I32 d) {
 }
 
 SI vec4_scalar pixel_to_vec4(uint32_t p) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   U32 i = {(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF, p >> 24};
+#else
+  U32 i = {(p >> 8) & 0xFF, (p >> 16) & 0xFF, p >> 24, p & 0xFF};
+#endif
   Float f = cast(i) * (1.0f / 255.0f);
   return vec4_scalar(f.x, f.y, f.z, f.w);
 }
@@ -135,6 +146,9 @@ template <typename S>
 SI vec4 fetchOffsetsRG8(S sampler, I32 offset) {
   uint16_t* buf = (uint16_t*)sampler->buf;
   U16 pixels = {buf[offset.x], buf[offset.y], buf[offset.z], buf[offset.w]};
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+  pixels = (pixels >> 8) | (pixels << 8);
+#endif
   Float r = CONVERT(pixels & 0xFF, Float) * (1.0f / 255.0f);
   Float g = CONVERT(pixels >> 8, Float) * (1.0f / 255.0f);
   return vec4(r, g, 0.0f, 1.0f);
@@ -164,6 +178,9 @@ template <typename S>
 SI vec4 fetchOffsetsRG16(S sampler, I32 offset) {
   U32 pixels = {sampler->buf[offset.x], sampler->buf[offset.y],
                 sampler->buf[offset.z], sampler->buf[offset.w]};
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+  pixels = (pixels >> 16) | (pixels << 16);
+#endif
   Float r = cast(pixels & 0xFFFF) * (1.0f / 65535.0f);
   Float g = cast(pixels >> 16) * (1.0f / 65535.0f);
   return vec4(r, g, 0.0f, 1.0f);
@@ -199,6 +216,10 @@ SI vec4 fetchOffsetsYUY2(S sampler, I32 offset) {
   uint16_t* buf = (uint16_t*)sampler->buf;
   U32 pixels = {*(uint32_t*)&buf[offset.x], *(uint32_t*)&buf[offset.y],
                 *(uint32_t*)&buf[offset.z], *(uint32_t*)&buf[offset.w]};
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+  pixels = (pixels >> 24) | ((pixels >> 8) & 0xFF00) |
+           ((pixels & 0xFF00) << 8) | (pixels << 24);
+#endif
   Float b = CONVERT((pixels >> 8) & 0xFF, Float) * (1.0f / 255.0f);
   Float r = CONVERT((pixels >> 24), Float) * (1.0f / 255.0f);
   Float g =
@@ -303,8 +324,9 @@ vec4_scalar texelFetch(sampler2DRG8 sampler, ivec2_scalar P, int lod) {
   assert(lod == 0);
   P = clamp2D(P, sampler);
   assert(sampler->format == TextureFormat::RG8);
-  uint16_t pixel = ((uint16_t*)sampler->buf)[P.x + P.y * sampler->stride];
-  return vec4_scalar{to_float(pixel & 0xFF), to_float(pixel >> 8), 0.0f, 1.0f};
+  const uint8_t* pixel =
+      (const uint8_t*)&((uint16_t*)sampler->buf)[P.x + P.y * sampler->stride];
+  return vec4_scalar{to_float(pixel[0]), to_float(pixel[1]), 0.0f, 1.0f};
 }
 
 vec4 texelFetch(sampler2DRect sampler, ivec2 P) {
@@ -823,8 +845,13 @@ vec4 textureLinearRG16(S sampler, vec2 P) {
 
   ivec2 i(linearQuantize(P, 128, sampler));
   auto rg = bit_cast<V4<int32_t>>(textureLinearUnpackedRG16(sampler, i));
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   auto r = cast(rg & 0xFFFF) * (1.0f / 32767.0f);
   auto g = cast(rg >> 16) * (1.0f / 32767.0f);
+#else
+  auto r = cast(rg >> 16) * (1.0f / 32767.0f);
+  auto g = cast(rg & 0xFFFF) * (1.0f / 32767.0f);
+#endif
   return vec4(r, g, 0.0f, 1.0f);
 }
 

@@ -1690,15 +1690,20 @@ static bool format_requires_conversion(GLenum external_format,
 
 static inline void copy_bgra8_to_rgba8(uint32_t* dest, const uint32_t* src,
                                        int width) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  const uint32_t rbMask = 0x00FF00FF;
+#else
+  const uint32_t rbMask = 0xFF00FF00;
+#endif
   for (; width >= 4; width -= 4, dest += 4, src += 4) {
     U32 p = unaligned_load<U32>(src);
-    U32 rb = p & 0x00FF00FF;
-    unaligned_store(dest, (p & 0xFF00FF00) | (rb << 16) | (rb >> 16));
+    U32 rb = p & rbMask;
+    unaligned_store(dest, (p & ~rbMask) | (rb << 16) | (rb >> 16));
   }
   for (; width > 0; width--, dest++, src++) {
     uint32_t p = *src;
-    uint32_t rb = p & 0x00FF00FF;
-    *dest = (p & 0xFF00FF00) | (rb << 16) | (rb >> 16);
+    uint32_t rb = p & rbMask;
+    *dest = (p & ~rbMask) | (rb << 16) | (rb >> 16);
   }
 }
 
@@ -2729,6 +2734,7 @@ void ClearTexSubImage(GLuint texture, GLint level, GLint xoffset, GLint yoffset,
     return;
   }
 
+  // Red is the low byte and alpha is the high byte.
   uint32_t color = 0xFF000000;
   switch (type) {
     case GL_FLOAT: {
@@ -2752,6 +2758,9 @@ void ClearTexSubImage(GLuint texture, GLint level, GLint xoffset, GLint yoffset,
           break;
       }
       color = bit_cast<uint32_t>(CONVERT(round_pixel(v), U8));
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+      color = __builtin_bswap32(color);
+#endif
       break;
     }
     case GL_UNSIGNED_BYTE: {
@@ -2783,17 +2792,23 @@ void ClearTexSubImage(GLuint texture, GLint level, GLint xoffset, GLint yoffset,
   switch (t.internal_format) {
     case GL_RGBA8:
       // Clear color needs to swizzle to BGRA.
-      request_clear<uint32_t>(t,
-                              (color & 0xFF00FF00) |
-                                  ((color << 16) & 0xFF0000) |
-                                  ((color >> 16) & 0xFF),
-                              scissor);
+      color = (color & 0xFF00FF00) | ((color << 16) & 0xFF0000) |
+              ((color >> 16) & 0xFF);
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+      color = __builtin_bswap32(color);
+#endif
+      request_clear<uint32_t>(t, color, scissor);
       break;
     case GL_R8:
       request_clear<uint8_t>(t, uint8_t(color & 0xFF), scissor);
       break;
     case GL_RG8:
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
       request_clear<uint16_t>(t, uint16_t(color & 0xFFFF), scissor);
+#else
+      request_clear<uint16_t>(t, __builtin_bswap16(uint16_t(color & 0xFFFF)),
+                              scissor);
+#endif
       break;
     default:
       assert(false);

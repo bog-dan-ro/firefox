@@ -771,7 +771,11 @@ struct YUVMatrix {
     // First calc [gu*U, gv*V, ...]:
     auto gg = gg_uvCoeffs * uv;
     // Then cross the streams to get `gu*U + gv*V`:
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     gg = addsat(gg, bit_cast<V8<int16_t>>(bit_cast<V4<uint32_t>>(gg) >> 16));
+#else
+    gg = addsat(gg, bit_cast<V8<int16_t>>(bit_cast<V4<uint32_t>>(gg) << 16));
+#endif
     // Add the other parts:
     gg = addsat(yy, gg);  // This is the part that needs the most headroom
                           // usually. In particular, ycbcr(255,255,255) hugely

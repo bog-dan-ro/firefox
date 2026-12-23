@@ -1341,21 +1341,21 @@ static int blendPathTile(S sampler, vec2 uv, ivec4_scalar tile,
     const uint32_t* edgeRow =
         sampler->buf + (firstEdge / sampler->width) * sampler->stride;
     for (int e = firstEdge; e < endEdge; e++) {
-      uint32_t p = edgeRow[edgeX];
+      const uint8_t* p = (const uint8_t*)&edgeRow[edgeX];
       if (++edgeX == int(sampler->width)) {
         edgeX = 0;
         edgeRow += sampler->stride;
       }
       // Same channel order as texelFetch, see pixel_to_vec4.
-      int y0 = (p >> 8) & 0xFF;
-      int y1 = p >> 24;
+      int y0 = p[1];
+      int y1 = p[3];
       // Skip edges that are not in the pixel's row, which contains all of
       // its samples.
       if (y0 == y1 || max(y0, y1) < rowMin || min(y0, y1) > rowMax) {
         continue;
       }
-      vec2_scalar p0 = {float((p >> 16) & 0xFF), float(y0)};
-      vec2_scalar p1 = {float(p & 0xFF), float(y1)};
+      vec2_scalar p0 = {float(p[2]), float(y0)};
+      vec2_scalar p1 = {float(p[0]), float(y1)};
       // Edge coordinates have 15 steps per pixel.
       p0 *= 1.0f / 15.0f;
       p1 *= 1.0f / 15.0f;
