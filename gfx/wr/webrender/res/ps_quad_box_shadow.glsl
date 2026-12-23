@@ -213,4 +213,16 @@ vec4 pattern_fragment(vec4 base_color) {
     return base_color * alpha * element_clip;
 }
 
+#if defined(SWGL_DRAW_SPAN) && !defined(WR_FEATURE_SUPERELLIPSE)
+void swgl_drawSpanRGBA8() {
+    if (v_flags_is_mask != 0) {
+        return;
+    }
+    swgl_commitBoxShadowRGBA8(sColor0, v_shadow_pos_local_pos, swgl_interpStep(v_shadow_pos_local_pos),
+                              v_uv_scale_inset, v_edge, v_uv_rect, v_uv_bounds,
+                              vElemCenter_Radius_TL, vElemCenter_Radius_TR,
+                              vElemCenter_Radius_BR, vElemCenter_Radius_BL, v_color);
+}
+#endif
+
 #endif

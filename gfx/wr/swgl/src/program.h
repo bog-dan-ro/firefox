@@ -119,10 +119,13 @@ struct FragmentShaderImpl {
   enum FLAGS {
     DISCARD = 1 << 0,
     PERSPECTIVE = 1 << 1,
+    // The span function has drawn swgl_SpanTail.
+    DRAW_SPAN_TAIL = 1 << 2,
   };
   int flags = 0;
   void enable_discard() { flags |= DISCARD; }
   void enable_perspective() { flags |= PERSPECTIVE; }
+  void enable_draw_span_tail() { flags |= DRAW_SPAN_TAIL; }
   ALWAYS_INLINE bool use_discard() const { return (flags & DISCARD) != 0; }
   ALWAYS_INLINE bool use_perspective() const {
     return (flags & PERSPECTIVE) != 0;
@@ -139,6 +142,9 @@ struct FragmentShaderImpl {
   uint8_t* swgl_OutR8 = nullptr;
   // The remaining number of pixels in the span.
   int32_t swgl_SpanLength = 0;
+  // The number of pixels after the span which don't fill a whole chunk. Drawing
+  // them together with the span is optional.
+  int32_t swgl_SpanTail = 0;
 
   ALWAYS_INLINE void step_fragcoord(int steps = 4) { gl_FragCoord.x += steps; }
 

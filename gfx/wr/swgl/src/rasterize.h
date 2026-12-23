@@ -370,6 +370,11 @@ static ALWAYS_INLINE void discard_output(uint32_t* buf, int span = 4) {
 
 template <>
 ALWAYS_INLINE void discard_output<false>(uint32_t* buf, int span) {
+#if USE_SWAR
+  if (swar_commit_pixels(buf, fragment_shader->gl_FragColor, span)) {
+    return;
+  }
+#endif
   WideRGBA8 r = pack_pixels_RGBA8();
   if (blend_key)
     r = blend_pixels(buf, load_span<PackedRGBA8>(buf, span), r, span);
@@ -660,6 +665,26 @@ static void flatten_depth_runs(DepthRun* runs, int width) {
   }
 }
 
+// Draws the start of a span with the draw specialization of the shader, if it
+// has one. Returns the number of drawn pixels.
+template <typename P>
+static ALWAYS_INLINE int draw_shader_span(P* buf, int span) {
+#if USE_SWAR
+  if ((span < 4 &&
+       !(fragment_shader->flags & FragmentShaderImpl::DRAW_SPAN_TAIL)) ||
+      !fragment_shader->has_draw_span(buf)) {
+    return 0;
+  }
+  fragment_shader->swgl_SpanTail = span & 3;
+#else
+  if (span < 4 || !fragment_shader->has_draw_span(buf)) {
+    return 0;
+  }
+#endif
+  // Draw specialization expects 4-pixel chunks.
+  return fragment_shader->draw_span(buf, span & ~3);
+}
+
 // Helper function for drawing passed depth runs within the depth buffer.
 // Flattened depth (perspective or discard) is not supported.
 template <typename P>
@@ -674,21 +699,17 @@ static ALWAYS_INLINE void draw_depth_span(uint32_t z, P* buf,
     if (span <= 0) {
       break;
     }
-    if (span >= 4) {
-      // If we have a draw specialization, try to process as many 4-pixel
-      // chunks as possible using it.
-      if (fragment_shader->has_draw_span(buf)) {
-        int drawn = fragment_shader->draw_span(buf, span & ~3);
-        buf += drawn;
-        span -= drawn;
-      }
-      // Otherwise, just process each chunk individually.
-      while (span >= 4) {
-        fragment_shader->run();
-        discard_output<false>(buf);
-        buf += 4;
-        span -= 4;
-      }
+    // If we have a draw specialization, try to process as many 4-pixel
+    // chunks as possible using it.
+    int drawn = draw_shader_span(buf, span);
+    buf += drawn;
+    span -= drawn;
+    // Otherwise, just process each chunk individually.
+    while (span >= 4) {
+      fragment_shader->run();
+      discard_output<false>(buf);
+      buf += 4;
+      span -= 4;
     }
     // If we have a partial chunk left over, we still have to process it as if
     // it were a full chunk. Mask off only the part of the chunk we want to
@@ -1091,12 +1112,9 @@ static inline void draw_quad_spans(int nump, Point2D p[4], uint32_t z,
           // per-chunk depth test path in draw_span below.
         } else {
           // Check if the fragment shader has an optimized draw specialization.
-          if (span.len() >= 4 && fragment_shader->has_draw_span(buf)) {
-            // Draw specialization expects 4-pixel chunks.
-            int drawn = fragment_shader->draw_span(buf, span.len() & ~3);
-            buf += drawn;
-            span.start += drawn;
-          }
+          int drawn = draw_shader_span(buf, span.len());
+          buf += drawn;
+          span.start += drawn;
         }
         draw_span<false, false>(buf, depth, span.len(), [=] { return z; });
       } else {

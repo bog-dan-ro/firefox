@@ -13,6 +13,10 @@
 #  endif
 #endif
 
+#if !USE_SSE2 && !USE_NEON && UINTPTR_MAX > 0xffffffff
+#  define USE_SWAR 1
+#endif
+
 namespace glsl {
 
 #ifdef __clang__

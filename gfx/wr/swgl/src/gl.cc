@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <math.h>
+#include <type_traits>
 
 #ifdef __MACH__
 #  include <mach/mach.h>
@@ -2404,6 +2405,45 @@ inline void fill_n<uint32_t>(uint32_t* dst, size_t n, uint32_t val) {
                        : "+D"(dst), "+c"(n)
                        : "a"(val)
                        : "memory", "cc");
+}
+#endif
+
+#if defined(__sparc__) && defined(__arch64__)
+template <>
+inline void fill_n<uint32_t>(uint32_t* dst, size_t n, uint32_t val) {
+  if (n && (uintptr_t(dst) & 7)) {
+    *dst++ = val;
+    n--;
+  }
+  const uint64_t val2 = (uint64_t(val) << 32) | val;
+  uint64_t* dst2 = (uint64_t*)dst;
+  if (n >= 128) {
+    for (; uintptr_t(dst2) & 63; n -= 2) *dst2++ = val2;
+    // Block stores don't read the destination into the cache first.
+    size_t blocks = n / 16;
+    __asm__ __volatile__(
+        "ldd [%2], %%f0\n"
+        "fmovd %%f0, %%f2\n"
+        "fmovd %%f0, %%f4\n"
+        "fmovd %%f0, %%f6\n"
+        "fmovd %%f0, %%f8\n"
+        "fmovd %%f0, %%f10\n"
+        "fmovd %%f0, %%f12\n"
+        "fmovd %%f0, %%f14\n"
+        "1:\n"
+        "subcc %1, 1, %1\n"
+        "stda %%f0, [%0] 0xf0\n"
+        "bne,pt %%xcc, 1b\n"
+        " add %0, 64, %0\n"
+        "membar #Sync\n"
+        : "+r"(dst2), "+r"(blocks)
+        : "r"(&val2), "m"(val2)
+        : "memory", "cc", "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
+          "f9", "f10", "f11", "f12", "f13", "f14", "f15");
+    n &= 15;
+  }
+  for (; n >= 2; n -= 2) *dst2++ = val2;
+  if (n) *(uint32_t*)dst2 = val;
 }
 #endif
 

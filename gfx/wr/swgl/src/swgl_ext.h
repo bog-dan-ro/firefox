@@ -11,6 +11,13 @@
 
 template <typename P, typename C>
 static void commit_masked_solid_span(P* buf, C color, int len) {
+#if USE_SWAR
+  if constexpr (sizeof(P) == 4) {
+    if (swar_blend_solid_span(buf, color, len)) {
+      return;
+    }
+  }
+#endif
   override_clip_mask();
   uint8_t* mask = get_clip_mask(buf);
   for (P* end = &buf[len]; buf < end; buf += 4, mask += 4) {
@@ -66,6 +73,11 @@ static ALWAYS_INLINE int clipSpanToRect(const vec4_scalar& clipRect,
 // A clip rect for the span commits that doesn't clip anything.
 static const vec4_scalar swgl_NoClipRect = vec4_scalar(-1.0e9f, -1.0e9f,
                                                        1.0e9f, 1.0e9f);
+
+static ALWAYS_INLINE bool isNoClipRect(const vec4_scalar& r) {
+  return r.x == swgl_NoClipRect.x && r.y == swgl_NoClipRect.y &&
+         r.z == swgl_NoClipRect.z && r.w == swgl_NoClipRect.w;
+}
 
 // Used by the span commits that take a clip rect. Skips the pixels before the
 // clip rect, and restricts len to the pixels inside of it. If the clip rect
@@ -246,6 +258,46 @@ static ALWAYS_INLINE V4<int16_t> applyFracX(V4<int16_t> r, I16 fracx) {
   return r * fracx;
 }
 
+#if USE_SWAR
+// Copies a span between two rows of an RGBA8 texture with linear filtering, for
+// scales up to 1.
+template <typename S>
+static bool copyTextureLinear(S sampler, Float x, uint32_t fracy,
+                              const uint32_t* row0, const uint32_t* row1,
+                              int span, float stepX, float minX, float maxX,
+                              uint32_t* buf) {
+  // Position in 1/128 texels with 24 more fractional bits.
+  const int SHIFT = 24;
+  const int64_t step = int64_t(stepX * (1 << SHIFT) / swgl_StepSize);
+  int64_t pos = int64_t(x.x * (1 << SHIFT));
+  const int64_t end = pos + step * (span - 1);
+  if (x.x < minX || float(end) > maxX * (1 << SHIFT) || step < 0 ||
+      (end >> (SHIFT + 7)) + 1 >= int64_t(sampler->width)) {
+    return false;
+  }
+  auto texel = [=](int64_t i) {
+    const uint32_t a = row0[i];
+    const uint32_t b = row1[i];
+    return a == b || !fracy ? swar_unpack(a)
+                            : swar_lerp(swar_unpack(a), swar_unpack(b), fracy);
+  };
+  int64_t cur = pos >> (SHIFT + 7);
+  uint64_t left = texel(cur);
+  uint64_t right = texel(cur + 1);
+  for (int i = 0; i < span; i++, pos += step) {
+    const int64_t next = pos >> (SHIFT + 7);
+    if (next != cur) {
+      left = next == cur + 1 ? right : texel(next);
+      right = texel(next + 1);
+      cur = next;
+    }
+    const uint32_t fracx = uint32_t(pos >> SHIFT) & 0x7F;
+    buf[i] = swar_pack(fracx ? swar_lerp(left, right, fracx) : left);
+  }
+  return true;
+}
+#endif
+
 // Implements a faster linear filter that works with axis-aligned constant Y but
 // scales less than 1, i.e. upscaling. In this case we can optimize for the
 // constant Y fraction as well as load all chunks from memory in a single tap
@@ -269,6 +321,14 @@ static void blendTextureLinearUpscale(S sampler, vec2 uv, int span,
   }
   P* row0 = (P*)sampler->buf + computeRow(sampler, ivec2_scalar(0, i.y.x));
   P* row1 = row0 + computeNextRowOffset(sampler, ivec2_scalar(0, i.y.x));
+#if USE_SWAR
+  if constexpr (!BLEND && sizeof(P) == 4 && std::is_same<C, NoColor>::value) {
+    if (copyTextureLinear(sampler, uv.x, frac.y.x & 0x7F, row0, row1, span,
+                          uv_step.x, min_uv.x, max_uv.x, buf)) {
+      return;
+    }
+  }
+#endif
   I16 fracx = computeFracX(sampler, i, frac);
   int16_t fracy = computeFracY(frac).x;
   auto src0 =
@@ -579,6 +639,16 @@ static int blendTextureNearestFast(S sampler, vec2 uv, int span,
   // Here we only deal with valid samples within the sample bounds. No clamping
   // should occur here within these inner loops.
   int n = max(min(maxX + 1, endX) - curX, 0);
+#if USE_SWAR
+  if constexpr (BLEND && sizeof(P) == 4 && std::is_same<C, NoColor>::value) {
+    const P* src = &row[curX];
+    if (swar_blend_span(buf, n, [=](int i) { return swar_unpack(src[i]); })) {
+      buf += n;
+      curX += n;
+      n = 0;
+    }
+  }
+#endif
   // Try to process as many chunks as possible with full loads and stores.
   for (int end = curX + (n & ~3); curX < end; curX += 4, buf += 4) {
     auto src = applyColor(unaligned_load<packed_type>(&row[curX]), color);
@@ -704,15 +774,67 @@ static inline LinearFilter needsTextureLinear(S sampler, T P, int span) {
   swgl_commitTextureLinear(R8, s, p, uv_rect, color, swgl_SpanLength,    \
                            swgl_NoClipRect)
 
+#if USE_SWAR
+// Blends a span of an R8 texture which is modulated by a color, if its pixels
+// match the texels like glyphs usually do.
+template <typename S>
+static ALWAYS_INLINE bool blendTextureTexelsR8(S sampler, const vec2& uv,
+                                               int span,
+                                               const vec4_scalar& uv_rect,
+                                               WideRGBA8 color, uint32_t* buf) {
+  // The same as LINEAR_QUANTIZE_UV, but only for what is needed here.
+  auto quantize = [](float p, float size) {
+    return p * size * swgl_LinearQuantizeScale +
+           (0.5f - 0.5f * swgl_LinearQuantizeScale);
+  };
+  const float width = sampler->width;
+  const float height = sampler->height;
+  const float startX = quantize(uv.x.x, width);
+  const float startY = quantize(uv.y.x, height);
+  const float endX = startX + (uv.x.y - uv.x.x) * width *
+                                  swgl_LinearQuantizeScale * float(span - 1);
+  const int x = int(startX);
+  const int y = int(startY);
+  if (uv.y.y != uv.y.x || startX < max(quantize(uv_rect.x, width), 0.0f) ||
+      startY < max(quantize(uv_rect.y, height), 0.0f) ||
+      endX > quantize(uv_rect.z, width) || startY > quantize(uv_rect.w, height) ||
+      ((x | y) & (swgl_LinearQuantizeScale - 1)) ||
+      int(endX) != x + (span - 1) * swgl_LinearQuantizeScale) {
+    return false;
+  }
+  const int column = x / swgl_LinearQuantizeScale;
+  const int row = y / swgl_LinearQuantizeScale;
+  if (column + span > int(sampler->width) || row >= int(sampler->height)) {
+    return false;
+  }
+  const uint8_t* src =
+      (const uint8_t*)sampler->buf + row * sampler->stride + column;
+  const uint64_t c = swar_first_pixel(color);
+  if (c & ~0x00FF00FF00FF00FFULL) {
+    return false;
+  }
+  return swar_blend_span(buf, span, [=](int i) {
+    return src[i] ? swar_muldiv255(c, src[i]) : 0;
+  });
+}
+#endif
+
 // Helper function that samples from an R8 texture while expanding it to support
 // a differing framebuffer format.
 template <bool BLEND, typename S, typename C, typename P>
 static inline int blendTextureLinearR8(S sampler, vec2 uv, int span,
                                        const vec4_scalar& uv_rect, C color,
-                                       P* buf) {
+                                       P* buf, UNUSED int tail = 0) {
   if (!swgl_isTextureR8(sampler) || sampler->width < 2) {
     return 0;
   }
+#if USE_SWAR
+  if constexpr (BLEND && sizeof(P) == 4 && std::is_same<C, WideRGBA8>::value) {
+    if (blendTextureTexelsR8(sampler, uv, span + tail, uv_rect, color, buf)) {
+      return span + tail;
+    }
+  }
+#endif
   LINEAR_QUANTIZE_UV(sampler, uv, uv_step, uv_rect, min_uv, max_uv);
   for (P* end = buf + span; buf < end; buf += swgl_StepSize, uv += uv_step) {
     commit_blend_span<BLEND>(
@@ -734,8 +856,10 @@ static inline int blendTextureLinearR8(S sampler, vec2 uv, int span,
     auto clip_p = SWGL_CLIP_SPAN_VARYING(p);                              \
     int drawn = 0;                                                        \
     if (blend_key) {                                                      \
+      const int tail = isNoClipRect(clip_rect) ? swgl_SpanTail : 0;  \
       drawn = blendTextureLinearR8<true>(s, clip_p, len, uv_rect,         \
-                                         packed_color, swgl_OutRGBA8);    \
+                                         packed_color, swgl_OutRGBA8, tail); \
+      if (drawn > len) enable_draw_span_tail();                           \
     } else {                                                              \
       drawn = blendTextureLinearR8<false>(s, clip_p, len, uv_rect,        \
                                           packed_color, swgl_OutRGBA8);   \
@@ -2552,6 +2676,271 @@ static ALWAYS_INLINE int calcAAEdgeMask(bvec4_scalar mask) {
     swgl_BlendColorRGBA8 = packColor<uint32_t>(color);        \
     swgl_BlendAlphaRGBA8 = alphas(swgl_BlendColorRGBA8);      \
   } while (0)
+
+#if USE_SWAR
+// Everything that is needed to evaluate a pixel of ps_quad_box_shadow.
+struct BoxShadowSpan {
+  const uint8_t* row0;
+  const uint8_t* row1;
+  int width;
+  uint32_t fracY;
+  float uvScale, uvEdge0, uvEdge1, uv0, uv1, uvMin, uvMax;
+  bool inset;
+  float aaRange;
+  float y;
+  vec4_scalar tl, tr, br, bl;
+  float x0, y0, x1, y1;
+
+  // The texture coordinate for a position in the shadow.
+  static float mapUV(float pos, float edge0, float edge1, float uv0, float uv1,
+                     float uvMin, float uvMax) {
+    float uv = clamp(pos, 0.0f, edge0) + max(0.0f, pos - edge1);
+    return clamp(uv0 + (uv1 - uv0) * uv, uvMin, uvMax);
+  }
+
+  float sample(float shadowX) const {
+    const int i = int(mapUV(shadowX * uvScale, uvEdge0, uvEdge1, uv0, uv1,
+                            uvMin, uvMax) *
+                          (width * 128.0f) -
+                      63.5f);
+    int x = i >> 7;
+    int frac = i & 0x7F;
+    if (x < 0) {
+      x = frac = 0;
+    } else if (x > width - 2) {
+      x = width - 2;
+      frac = 128;
+    }
+    const int a = row0[x] + (((row1[x] - row0[x]) * int(fracY)) >> 7);
+    const int b =
+        row0[x + 1] + (((row1[x + 1] - row0[x + 1]) * int(fracY)) >> 7);
+    return (a + (((b - a) * frac) >> 7)) * (1.0f / 255.0f);
+  }
+
+  // Distance to the ellipse of a corner, if the position is outside of the
+  // line between its end points.
+  bool corner(const vec4_scalar& c, float dx, float dy, float& dist) const {
+    if (c.w * dx + c.z * dy <= c.z * c.w) {
+      return false;
+    }
+    const float ix = 1.0f / max(c.z * c.z, 1.0e-6f);
+    const float iy = 1.0f / max(c.w * c.w, 1.0e-6f);
+    const float g = dx * dx * ix + dy * dy * iy - 1.0f;
+    dist = g / sqrtf(4.0f * (dx * dx * ix * ix + dy * dy * iy * iy));
+    return true;
+  }
+
+  float clip(float x) const {
+    float dist = max(max(x0 - x, x - x1), max(y0 - y, y - y1));
+    float c;
+    if (corner(bl, bl.x - x, y - bl.y, c) || corner(br, x - br.x, y - br.y, c) ||
+        corner(tr, x - tr.x, tr.y - y, c) || corner(tl, tl.x - x, tl.y - y, c)) {
+      dist = max(dist, c);
+    }
+    return clamp(0.5f - (inset ? dist : -dist) * aaRange, 0.0f, 1.0f);
+  }
+};
+
+// Draws a span of ps_quad_box_shadow. Returns false if it's not supported.
+static bool blendBoxShadow(sampler2D s, const vec4& pos, const vec4_scalar& step,
+                           const vec4_scalar& scaleInset,
+                           const vec4_scalar& edge, const vec4_scalar& uvRect,
+                           const vec4_scalar& uvBounds, const vec4_scalar& tl,
+                           const vec4_scalar& tr, const vec4_scalar& br,
+                           const vec4_scalar& bl, const vec4_scalar& color,
+                           uint32_t* buf, int len) {
+  const vec4_scalar p = force_scalar(pos);
+  const float stepX = step.x / swgl_StepSize;
+  const float stepLocalX = step.z / swgl_StepSize;
+  if (blend_key != BLEND_KEY(GL_ONE, GL_ONE_MINUS_SRC_ALPHA) ||
+      !swgl_isTextureR8(s) || s->filter != TextureFilter::LINEAR ||
+      s->width < 2 || step.y != 0.0f || step.w != 0.0f || !(stepX > 0.0f) ||
+      !(stepLocalX > 0.0f) || (scaleInset.z != 0.0f && scaleInset.z != 1.0f)) {
+    return false;
+  }
+  BoxShadowSpan b;
+  const float v =
+      BoxShadowSpan::mapUV(p.y * scaleInset.y, edge.y, edge.w, uvRect.y,
+                           uvRect.w, uvBounds.y, uvBounds.w);
+  const int iy = int(v * (s->height * 128.0f) - 63.5f);
+  const int row = clampCoord(iy >> 7, s->height);
+  b.row0 = (const uint8_t*)s->buf + row * s->stride;
+  b.row1 = b.row0;
+  if (iy >= 0 && (iy >> 7) < int(s->height) - 1) {
+    b.row1 += s->stride;
+  }
+  b.width = s->width;
+  b.fracY = iy & 0x7F;
+  b.uvScale = scaleInset.x;
+  b.uvEdge0 = edge.x;
+  b.uvEdge1 = edge.z;
+  b.uv0 = uvRect.x;
+  b.uv1 = uvRect.z;
+  b.uvMin = uvBounds.x;
+  b.uvMax = uvBounds.z;
+  b.inset = scaleInset.z != 0.0f;
+  b.aaRange = 1.0f / stepLocalX;
+  b.y = p.w;
+  b.tl = tl;
+  b.tr = tr;
+  b.br = br;
+  b.bl = bl;
+  b.x0 = tl.x - tl.z;
+  b.y0 = tl.y - tl.w;
+  b.x1 = br.x + br.z;
+  b.y1 = br.y + br.w;
+
+  // All pixels between the corners and between the edges of the nine-patch
+  // have the same color.
+  const float innerX0 =
+      max((edge.x / scaleInset.x - p.x) / stepX,
+          (max(max(tl.x, bl.x), b.x0 + stepLocalX) - p.z) / stepLocalX);
+  const float innerX1 =
+      min((edge.z / scaleInset.x - p.x) / stepX,
+          (min(min(tr.x, br.x), b.x1 - stepLocalX) - p.z) / stepLocalX);
+  const int inner0 = int(clamp(ceil(innerX0), 0.0f, float(len)));
+  const int inner1 = int(clamp(floor(innerX1), 0.0f, float(len)));
+  // An outset shadow isn't visible inside of the element.
+  const float hiddenY = 0.5f * stepLocalX;
+  const bool hidden = !b.inset && b.y > max(tl.y, tr.y) &&
+                      b.y < min(bl.y, br.y) && b.y > b.y0 + hiddenY &&
+                      b.y < b.y1 - hiddenY;
+  const int hidden0 = hidden
+      ? int(clamp(ceil((b.x0 - p.z) / stepLocalX + 0.5f), 0.0f, float(len)))
+      : len;
+  const int hidden1 = hidden
+      ? int(clamp(floor((b.x1 - p.z) / stepLocalX - 0.5f), 0.0f, float(len)))
+      : 0;
+
+  auto pixel = [&](int i) -> uint64_t {
+    const float c = b.clip(p.z + stepLocalX * i);
+    if (c == 0.0f) {
+      return 0;
+    }
+    float a = b.sample(p.x + stepX * i);
+    a = (b.inset ? 1.0f - a : a) * c;
+    if (a == 0.0f) {
+      return 0;
+    }
+    return swar_pack_color(color * a);
+  };
+  for (int i = 0; i < len;) {
+    if (i >= hidden0 && i < hidden1) {
+      i = hidden1;
+    } else if (i >= inner0 && i + 4 < inner1) {
+      const uint64_t src = pixel(i);
+      const int end = i < hidden0 ? min(inner1, hidden0) : inner1;
+      if (src) {
+        swar_blend_solid_span(
+            buf + i, bit_cast<WideRGBA8>(U64{src, src, src, src}), end - i);
+      }
+      i = end;
+    } else {
+      if (uint64_t src = pixel(i)) {
+        buf[i] = swar_blend_over(buf[i], src);
+      }
+      i++;
+    }
+  }
+  return true;
+}
+
+// Multiplies all channels of a span with the same coverage.
+static ALWAYS_INLINE void swar_mask_span(uint32_t* buf, int len, uint32_t m) {
+  if (m == 0xFF) {
+    return;
+  }
+  if (!m) {
+    fill_n(buf, len, uint32_t(0));
+    return;
+  }
+  for (int i = 0; i < len; i++) {
+    buf[i] = swar_pack(
+        ((swar_unpack(buf[i]) * m + m * 0x0001000100010001ULL) >> 8) &
+        0x00FF00FF00FF00FFULL);
+  }
+}
+
+// Draws a span of ps_quad_mask with circular corners. The position is relative
+// to the center of the box. Returns false if it's not supported.
+static bool blendRoundedMask(const vec4& pos, const vec4_scalar& step,
+                             const vec2_scalar& size, const vec4_scalar& radii,
+                             float mode, uint32_t* buf, int len) {
+  const vec4_scalar p = force_scalar(pos);
+  if (blend_key != BLEND_KEY(GL_ZERO, GL_SRC_COLOR) || p.w != 1.0f ||
+      step.w != 0.0f || step.y != 0.0f || !(step.x > 0.0f)) {
+    return false;
+  }
+  const float stepX = step.x / swgl_StepSize;
+  const float aaRange = 1.0f / stepX;
+  const float aaBand = 0.5f * stepX;
+  const float radius0 = p.y > 0.0f ? radii.z : radii.w;
+  const float radius1 = p.y > 0.0f ? radii.x : radii.y;
+  const float edgeY = fabsf(p.y) - size.y;
+  auto coverage = [&](float dist) -> uint32_t {
+    const float alpha = clamp(0.5f - dist * aaRange, 0.0f, 1.0f);
+    return int(mix(alpha, 1.0f - alpha, mode) * 255.0f + 0.5f);
+  };
+  auto corners = [&](int start, int end) {
+    for (int i = start; i < end; i++) {
+      const float x = p.x + stepX * i;
+      const float r = x > 0.0f ? radius1 : radius0;
+      const float qx = fabsf(x) - size.x + r;
+      const float qy = edgeY + r;
+      const float dist = qx > 0.0f && qy > 0.0f ? sqrtf(qx * qx + qy * qy) - r
+                                                : max(qx, qy) - r;
+      swar_mask_span(buf + i, 1, coverage(dist));
+    }
+  };
+  // The first pixel at or after a position.
+  auto pixel = [&](float x, int start) {
+    return int(clamp(ceil((x - p.x) * aaRange), float(start), float(len)));
+  };
+  // The part between the corners, or between the edges in rows without a
+  // corner, has the same coverage everywhere.
+  const float inset0 = edgeY + radius0 > 0.0f ? max(radius0, aaBand) : aaBand;
+  const float inset1 = edgeY + radius1 > 0.0f ? max(radius1, aaBand) : aaBand;
+  const int start = pixel(-size.x - aaBand, 0);
+  const int inner0 = pixel(-size.x + inset0, start);
+  const int inner1 = pixel(size.x - inset1, inner0);
+  const int end = pixel(size.x + aaBand, inner1);
+  const uint32_t outside = coverage(aaBand);
+  swar_mask_span(buf, start, outside);
+  corners(start, inner0);
+  swar_mask_span(buf + inner0, inner1 - inner0, coverage(edgeY));
+  corners(inner1, end);
+  swar_mask_span(buf + end, len - end, outside);
+  return true;
+}
+
+#  define swgl_commitRoundedMaskRGBA8(pos, step, size, radii, mode)          \
+    do {                                                                     \
+      const int len = swgl_SpanLength + swgl_SpanTail;                       \
+      if (blendRoundedMask(pos, step, size, radii, mode, swgl_OutRGBA8,      \
+                           len)) {                                           \
+        enable_draw_span_tail();                                             \
+        swgl_OutRGBA8 += len;                                                \
+        swgl_SpanLength -= len;                                              \
+      }                                                                      \
+    } while (0)
+
+#  define swgl_commitBoxShadowRGBA8(s, pos, step, scale_inset, edge, uv_rect, \
+                                    uv_bounds, tl, tr, br, bl, color)         \
+    do {                                                                      \
+      const int len = swgl_SpanLength + swgl_SpanTail;                        \
+      if (blendBoxShadow(s, pos, step, scale_inset, edge, uv_rect,            \
+                         uv_bounds, tl, tr, br, bl, color, swgl_OutRGBA8,     \
+                         len)) {                                              \
+        enable_draw_span_tail();                                              \
+        swgl_OutRGBA8 += len;                                                 \
+        swgl_SpanLength -= len;                                               \
+      }                                                                       \
+    } while (0)
+#else
+#  define swgl_commitRoundedMaskRGBA8(pos, step, size, radii, mode)
+#  define swgl_commitBoxShadowRGBA8(s, pos, step, scale_inset, edge, uv_rect, \
+                                    uv_bounds, tl, tr, br, bl, color)
+#endif
 
 // Dispatch helper used by the GLSL translator to swgl_drawSpan functions.
 // The number of pixels committed is tracked by checking for the difference in

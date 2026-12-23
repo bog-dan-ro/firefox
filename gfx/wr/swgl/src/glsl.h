@@ -730,7 +730,16 @@ I32 cast(Float v) { return CONVERT(v, I32); }
 
 #define floor __glsl_floor
 
+#if USE_SWAR
+// These targets have no rounding instructions, and floorf() is a library call.
+SI float floor(float a) {
+  if (!(fabsf(a) < 8388608.0f)) return a;
+  const float r = float(int32_t(a));
+  return r > a ? r - 1.0f : r;
+}
+#else
 float floor(float a) { return floorf(a); }
+#endif
 
 Float floor(Float v) {
   Float roundtrip = cast(cast(v));
@@ -740,12 +749,16 @@ Float floor(Float v) {
 vec2 floor(vec2 v) { return vec2(floor(v.x), floor(v.y)); }
 
 vec2_scalar floor(vec2_scalar v) {
-  return vec2_scalar{floorf(v.x), floorf(v.y)};
+  return vec2_scalar{floor(v.x), floor(v.y)};
 }
 
 #define ceil __glsl_ceil
 
+#if USE_SWAR
+SI float ceil(float a) { return -floor(-a); }
+#else
 float ceil(float a) { return ceilf(a); }
+#endif
 
 Float ceil(Float v) {
   Float roundtrip = cast(cast(v));

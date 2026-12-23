@@ -2,6 +2,22 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#if USE_SWAR
+// The same as pack_pixels_RGBA8 for a single pixel.
+SI uint64_t swar_pack_color(const vec4_scalar& c) {
+  const uint64_t r = uint32_t(int32_t(c.x * 255.0f + 0.5f));
+  const uint64_t g = uint32_t(int32_t(c.y * 255.0f + 0.5f));
+  const uint64_t b = uint32_t(int32_t(c.z * 255.0f + 0.5f));
+  const uint64_t a = uint32_t(int32_t(c.w * 255.0f + 0.5f));
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  return (b << 48) | (g << 32) | (r << 16) | a;
+#else
+  return b | (g << 16) | (r << 32) | (a << 48);
+#endif
+}
+
+#endif
+
 static ALWAYS_INLINE HalfRGBA8 packRGBA8(I32 a, I32 b) {
 #if USE_SSE2
   return _mm_packs_epi32(a, b);
@@ -40,6 +56,12 @@ static ALWAYS_INLINE WideRGBA8 pack_pixels_RGBA8(float alpha,
 
 UNUSED static ALWAYS_INLINE WideRGBA8 pack_pixels_RGBA8(const vec4_scalar& v,
                                                         float scale = 255.0f) {
+#if USE_SWAR
+  if (scale == 255.0f) {
+    const uint64_t c = swar_pack_color(v);
+    return bit_cast<WideRGBA8>(U64{c, c, c, c});
+  }
+#endif
   I32 i = round_pixel((Float){v.z, v.y, v.x, v.w}, scale);
   return repeat2(packRGBA8(i, i));
 }
@@ -745,6 +767,10 @@ static PREFER_INLINE WideR8 blend_pixels(uint8_t* buf, WideR8 dst, WideR8 src,
   // clang-format on
 }
 
+#if USE_SWAR
+#  include "swar.h"
+#endif
+
 static ALWAYS_INLINE void commit_span(uint32_t* buf, WideRGBA8 r) {
   unaligned_store(buf, pack(r));
 }
@@ -842,6 +868,11 @@ static ALWAYS_INLINE void commit_blend_solid_span(P* buf, R r, int len) {
 
 template <bool BLEND>
 static void commit_solid_span(uint32_t* buf, WideRGBA8 r, int len) {
+#if USE_SWAR
+  if (swar_blend_solid_span(buf, r, len)) {
+    return;
+  }
+#endif
   commit_blend_solid_span(buf, r, len);
 }
 

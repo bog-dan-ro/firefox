@@ -278,7 +278,7 @@ vec4 pattern_fragment(vec4 _base_color) {
 // span shader bails out early (perspective, superellipse corners, ...) SWGL
 // falls back to the regular fragment shader. For RGBA8 targets (masking already
 // rendered content) no R8 span is provided, so that path uses the fragment
-// shader as before.
+// shader as before, or swgl_drawSpanRGBA8() below for circular corners.
 void swgl_drawSpanR8() {
     // Perspective is not supported.
     if (swgl_interpStep(vClipLocalPos).w != 0.0) {
@@ -491,6 +491,13 @@ void swgl_drawSpanR8() {
     #undef AA_RECT
     #undef AA_CORNER
 }
+
+#ifdef WR_FEATURE_FAST_PATH
+void swgl_drawSpanRGBA8() {
+    swgl_commitRoundedMaskRGBA8(vClipLocalPos, swgl_interpStep(vClipLocalPos),
+                                v_clip_size, v_clip_radii, vClipMode.x);
+}
+#endif
 #endif
 
 #endif
