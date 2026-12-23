@@ -165,8 +165,10 @@ void gfxConfigManager::ConfigureWebRender() {
     mFeatureWrCompositor->UserForceEnable("Force enabled by pref");
   }
 
+#ifndef MOZ_WIDGET_GTK
   ConfigureFromBlocklist(nsIGfxInfo::FEATURE_WEBRENDER_COMPOSITOR,
                          mFeatureWrCompositor);
+#endif
 
   // Disable native compositor when hardware stretching is not supported. It is
   // for avoiding a problem like Bug 1618370.
@@ -253,6 +255,14 @@ void gfxConfigManager::ConfigureWebRender() {
                              "ANGLE is disabled",
                              mFeatureWrAngle->GetFailureId());
   }
+
+#ifdef MOZ_WIDGET_GTK
+  // The native layers of software WebRender don't depend on the GL driver.
+  if (mFeatureWr->IsEnabled()) {
+    ConfigureFromBlocklist(nsIGfxInfo::FEATURE_WEBRENDER_COMPOSITOR,
+                           mFeatureWrCompositor);
+  }
+#endif
 
   if (!mFeatureWr->IsEnabled() && mDisableHwCompositingNoWr) {
     if (mFeatureHwCompositing->IsEnabled()) {
