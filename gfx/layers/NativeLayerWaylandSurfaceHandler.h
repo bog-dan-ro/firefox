@@ -41,6 +41,7 @@ class NativeLayerWaylandSurfaceHandler {
  public:
   NativeLayerWaylandSurfaceHandler(
       const gfx::IntSize& aSize, SurfacePoolHandleWayland* aSurfacePoolHandle);
+  ~NativeLayerWaylandSurfaceHandler();
 
   gfx::IntSize Size() { return mSize; }
 
@@ -53,6 +54,7 @@ class NativeLayerWaylandSurfaceHandler {
   gfx::IntRect DisplayRect() { return mDisplayRect; }
   gfx::IntRegion DirtyRegion() { return mDirtyRegion; }
   RefPtr<widget::WaylandBuffer> FrontBuffer() { return mFrontBuffer; }
+  bool HasContent() { return mFrontBuffer || mDrawBufferReady; }
 
   void SetSurfaceIsFlipped(bool aIsFlipped) { mSurfaceIsFlipped = aIsFlipped; }
   bool SurfaceIsFlipped() { return mSurfaceIsFlipped; }
@@ -119,6 +121,11 @@ class NativeLayerWaylandSurfaceHandler {
   void NotifySurfaceReady(const widget::WaylandSurfaceLock* aProofOfLock);
   bool IsFrontBufferChanged();
 
+  // Only works without GL. aClip is in "content coordinates" and only its
+  // corners are applied. Returns true if the surface needs to be committed.
+  bool SetRoundedClip(const Maybe<gfx::RoundedRect>& aClip);
+  static gfx::IntRegion CornerRegion(const Maybe<gfx::RoundedRect>& aClip);
+
   void CopyFrontBufferToFrameBuffer(
       const widget::WaylandSurfaceLock* aProofOfLock, GLuint aFB);
   gl::GLContext* gl();
@@ -132,6 +139,7 @@ class NativeLayerWaylandSurfaceHandler {
   void ReadBackFrontBuffer(const widget::WaylandSurfaceLock* aProofOfLock);
   bool CommitFrontBufferToScreenLocked(
       const widget::WaylandSurfaceLock* aProofOfLock);
+  bool CommitDrawBuffer(const widget::WaylandSurfaceLock* aProofOfLock);
 
   gfx::IntSize mSize;
   gfx::IntRect mDisplayRect;
@@ -141,6 +149,19 @@ class NativeLayerWaylandSurfaceHandler {
   RefPtr<widget::WaylandBuffer> mInProgressBuffer;
   RefPtr<widget::WaylandBuffer> mFrontBuffer;
   gfx::IntRegion mDirtyRegion;
+
+  // Without GL the layer is painted to mDrawBuffer. Only the changed pixels are
+  // copied to one of mShmBuffers when it's committed, converted to the format
+  // of the compositor and with mRoundedClip applied.
+  struct ShmBuffer {
+    RefPtr<widget::WaylandBuffer> mBuffer;
+    // Pixels which differ from mDrawBuffer.
+    gfx::IntRegion mStaleRegion;
+  };
+  RefPtr<gfx::DrawTarget> mDrawBuffer;
+  bool mDrawBufferReady = false;
+  AutoTArray<ShmBuffer, 2> mShmBuffers;
+  Maybe<gfx::RoundedRect> mRoundedClip;
 };
 
 }  // namespace layers

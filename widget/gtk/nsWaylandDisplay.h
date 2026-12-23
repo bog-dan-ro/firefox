@@ -110,6 +110,9 @@ class nsWaylandDisplay {
   bool SupportsShmABGR8888() const {
     return mSupportsShmABGR8888.load(std::memory_order_relaxed);
   }
+  // The compositor reads wl_shm words in host order (QtWayland) and offers
+  // ABGR8888, whose bytes are R, G, B, A for it on any host.
+  bool UseShmABGR8888() const;
 
   void SetKeyboard(wl_keyboard* aKeyboard);
   wl_keyboard* GetKeyboard() { return mKeyboard; }

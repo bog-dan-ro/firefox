@@ -681,6 +681,12 @@ bool nsWindow::WidgetTypeSupportsNativeCompositing() {
   if (IsDragPopup()) {
     return false;
   }
+#ifdef MOZ_WAYLAND
+  // Software WebRender presents SHM native layers, without EGL.
+  if (GdkIsWaylandDisplay() && gfxVars::UseSoftwareWebRender()) {
+    return WidgetTypeSupportsAcceleration();
+  }
+#endif
   return mIsAccelerated;
 }
 

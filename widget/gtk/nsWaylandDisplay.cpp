@@ -29,6 +29,7 @@
 #include "nsServiceManagerUtils.h"
 #include "nsThreadUtils.h"
 #include "nsWindow.h"
+#include "prenv.h"
 #include "wayland-proxy.h"
 
 #undef LOG
@@ -89,6 +90,14 @@ nsWaylandDisplay* WaylandDisplayGet() {
     gWaylandDisplay->Init();
   }
   return gWaylandDisplay;
+}
+
+bool nsWaylandDisplay::UseShmABGR8888() const {
+  static const bool hostOrder = [] {
+    const char* order = PR_GetEnv("MOZ_WAYLAND_SHM_HOST_ORDER");
+    return order && !strcmp(order, "1");
+  }();
+  return hostOrder && SupportsShmABGR8888();
 }
 
 void nsWaylandDisplay::SetShmFormat(uint32_t aFormat) {

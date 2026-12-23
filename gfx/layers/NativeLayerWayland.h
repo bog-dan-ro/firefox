@@ -134,6 +134,7 @@ class NativeLayerRootWayland final : public NativeLayerRoot {
   void ClearLayersLocked(const widget::WaylandSurfaceLock& aProofOfLock);
 
   bool CommitToScreenLocked(widget::WaylandSurfaceLock& aLock);
+  void UpdateVSyncLayerLocked(const widget::WaylandSurfaceLock& aProofOfLock);
   void ConfigureScaleLocked(widget::WaylandSurfaceLock& aProofOfLock);
 
 #ifdef MOZ_LOGGING
@@ -164,6 +165,11 @@ class NativeLayerRootWayland final : public NativeLayerRoot {
   // so all child layers are attached to mContainer as subsurfaces.
   // Layer visibility is sorted by Z-order, mSublayers[0] is on bottom.
   nsTArray<RefPtr<NativeLayerWayland>> mSublayers;
+
+  // The only child layer with frame callbacks. They need a commit of the child
+  // and root surface each, and all children are painted at the same time.
+  RefPtr<NativeLayerWayland> mVSyncLayer;
+  bool mVSyncEnabled = true;
 
   // Child layers which needs to be updated on main thread,
   // they have been added or removed.
@@ -237,6 +243,7 @@ class NativeLayerWayland : public NativeLayer {
   // Also Unmap() needs to be finished on main thread.
   bool IsMapped();
   bool IsVisible();
+  float VisibleArea() const { return mVisibleArea; }
   bool Map(widget::WaylandSurfaceLock& aParentWaylandSurfaceLock);
   // Restore a layer added back before its deferred unmap.
   void MapRestored();
@@ -286,6 +293,13 @@ class NativeLayerWayland : public NativeLayer {
       const widget::WaylandSurfaceLock& aProofOfLock) = 0;
   virtual bool IsFrontBufferChanged() = 0;
   virtual bool HasFrontBuffer() = 0;
+  // aRect is the placement of the visible part of the layer in the root
+  // surface.
+  virtual void PlacementUpdatedLocked(
+      const widget::WaylandSurfaceLock& aProofOfLock,
+      const gfx::Matrix& aTransform, const gfx::IntRect& aRect) {}
+  // The opaque region is updated by PlacementUpdatedLocked().
+  virtual bool TracksOpaqueRegion() { return false; }
 
  protected:
   ~NativeLayerWayland();
@@ -322,6 +336,8 @@ class NativeLayerWayland : public NativeLayer {
   gfx::IntPoint mPosition;
   gfx::Matrix4x4 mTransform;
   gfx::IntRect mDisplayRect;
+  // Set by UpdateLayerPlacementLocked().
+  float mVisibleArea = 0;
   Maybe<gfx::IntRect> mClipRect;
   Maybe<gfx::RoundedRect> mRoundedClipRect;
   gfx::SamplingFilter mSamplingFilter = gfx::SamplingFilter::POINT;
@@ -378,9 +394,14 @@ class NativeLayerWaylandRender final : public NativeLayerWayland {
                                 bool aForce) override;
   bool CommitFrontBufferToScreenLocked(
       const widget::WaylandSurfaceLock& aProofOfLock) override;
-  bool HasFrontBuffer() override { return !!mSurfaceHandler.FrontBuffer(); }
+  bool HasFrontBuffer() override { return mSurfaceHandler.HasContent(); }
+  void PlacementUpdatedLocked(const widget::WaylandSurfaceLock& aProofOfLock,
+                              const gfx::Matrix& aTransform,
+                              const gfx::IntRect& aRect) override;
+  bool TracksOpaqueRegion() override { return !gl(); }
 
   NativeLayerWaylandSurfaceHandler mSurfaceHandler;
+  gfx::IntRegion mOpaqueRegion;
 };
 
 class NativeLayerWaylandExternal final : public NativeLayerWayland {

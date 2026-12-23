@@ -246,8 +246,10 @@ void gfxPlatformGtk::InitHDRConfig() {
 
     FeatureState& featureCompositor =
         gfxConfig::GetFeature(Feature::WEBRENDER_COMPOSITOR);
+    // Software WebRender uses it to scroll without redrawing the window.
     if (featureCompositor.IsEnabled() && !featureHDR.IsEnabled() &&
-        !gfxConfig::IsEnabled(Feature::GPU_PROCESS)) {
+        !gfxConfig::IsEnabled(Feature::GPU_PROCESS) &&
+        gfxConfig::IsEnabled(Feature::WEBRENDER)) {
       featureCompositor.Disable(FeatureStatus::Blocked,
                                 "Not used, HDR and GPU process are disabled",
                                 "FEATURE_FAILURE_NOT_USED"_ns);

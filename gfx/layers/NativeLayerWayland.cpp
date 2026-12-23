@@ -226,8 +226,9 @@ void NativeLayerRootWayland::Init() {
         LOG_VSYNC("VSyncCallbackStateHandler()");
         // It's run on locked surface
         mRootSurface->AssertCurrentThreadOwnsMutex();
-        for (RefPtr<NativeLayerWayland>& layer : mSublayers) {
-          layer->SetFrameCallbackState(aState);
+        mVSyncEnabled = aState;
+        if (mVSyncLayer) {
+          mVSyncLayer->SetFrameCallbackState(aState);
         }
       });
 
@@ -446,6 +447,7 @@ void NativeLayerRootWayland::SetLayers(
   // Take shortcut if all layers are removed
   if (aLayers.IsEmpty()) {
     mRemovedSublayers.AppendElements(std::move(mSublayers));
+    mVSyncLayer = nullptr;
     ClearLayersLocked(lock);
     return;
   }
@@ -688,6 +690,8 @@ bool NativeLayerRootWayland::CommitToScreenLocked(WaylandSurfaceLock& aLock) {
     mRootMutatedStackingOrder = false;
   }
 
+  UpdateVSyncLayerLocked(aLock);
+
   LOGVERBOSE("NativeLayerRootWayland::CommitToScreen(): %s root commit",
              mRootAllLayersRendered ? "enabled" : "disabled");
   mRootSurface->SetCommitStateLocked(aLock, mRootAllLayersRendered);
@@ -708,6 +712,30 @@ bool NativeLayerRootWayland::CommitToScreenLocked(WaylandSurfaceLock& aLock) {
 
   mMissingRootCommit = false;
   return true;
+}
+
+void NativeLayerRootWayland::UpdateVSyncLayerLocked(
+    const WaylandSurfaceLock& aProofOfLock) {
+  if (mVSyncLayer && mVSyncLayer->IsVisible() &&
+      mSublayers.Contains(mVSyncLayer)) {
+    return;
+  }
+  // Compositors may skip frame callbacks of hidden surfaces, the largest one is
+  // the least likely to be hidden.
+  RefPtr<NativeLayerWayland> vsyncLayer;
+  for (const RefPtr<NativeLayerWayland>& layer : mSublayers) {
+    if (layer->IsVisible() &&
+        (!vsyncLayer || layer->VisibleArea() > vsyncLayer->VisibleArea())) {
+      vsyncLayer = layer;
+    }
+  }
+  if (mVSyncLayer) {
+    mVSyncLayer->SetFrameCallbackState(false);
+  }
+  mVSyncLayer = std::move(vsyncLayer);
+  if (mVSyncLayer) {
+    mVSyncLayer->SetFrameCallbackState(mVSyncEnabled);
+  }
 }
 
 // Ready-to-paint signal (VSync) from child surfaces. Route it to
@@ -888,8 +916,9 @@ void NativeLayerWayland::SetRoundedClipRect(
     const Maybe<gfx::RoundedRect>& aClip) {
   WaylandSurfaceLock lock(mSurface);
   if (aClip != mRoundedClipRect) {
-    // TODO(gw): Support rounded clips on wayland
+    // TODO(gw): Support rounded clips on wayland with GL
     mRoundedClipRect = aClip;
+    mState.mMutatedPlacement = true;
   }
 }
 
@@ -932,9 +961,6 @@ void NativeLayerWayland::UpdateLayerPlacementLocked(
   }
   mState.mMutatedPlacement = false;
 
-  // Placement is changed to we need to repaint
-  mState.mMutatedVisibility = true;
-
   LOGVERBOSE("NativeLayerWayland::UpdateLayerPlacementLocked()");
 
   MOZ_RELEASE_ASSERT(mTransform.Is2D());
@@ -956,15 +982,22 @@ void NativeLayerWayland::UpdateLayerPlacementLocked(
   }
 
   const bool visible = !surfaceRectClipped.IsEmpty();
+  mVisibleArea = visible ? surfaceRectClipped.Area() : 0;
   if (mState.mIsVisible != visible) {
     mState.mIsVisible = visible;
     mState.mMutatedStackingOrder = true;
+    // Moving or cropping a visible layer only changes subsurface state,
+    // its buffer needs to be attached again when it has been removed.
+    mState.mMutatedVisibility = true;
     if (!mState.mIsVisible) {
       LOGVERBOSE("NativeLayerWayland become hidden");
       mSurface->RemoveAttachedBufferLocked(aProofOfLock);
       return;
     }
     LOGVERBOSE("NativeLayerWayland become visible");
+  }
+  if (!visible) {
+    return;
   }
 
   mSurface->SetTransformFlippedLocked(aProofOfLock, transform2D._11 < 0.0,
@@ -998,6 +1031,8 @@ void NativeLayerWayland::UpdateLayerPlacementLocked(
              viewportRect.x, viewportRect.y, viewportRect.width,
              viewportRect.height, mSurface->GetCoordinatesScaleRounded());
   mSurface->SetViewPortSourceRectLocked(aProofOfLock, viewportRect);
+
+  PlacementUpdatedLocked(aProofOfLock, transform2D, unscaledRect);
 }
 
 void NativeLayerWayland::RenderLayer(double aScale) {
@@ -1075,6 +1110,8 @@ bool NativeLayerWayland::Map(WaylandSurfaceLock& aParentWaylandSurfaceLock) {
   //
   // aTime param is used to identify duplicate events.
   //
+  // NativeLayerRootWayland enables the callback on one of its layers.
+  mSurface->SetVSyncCallbackStateLocked(surfaceLock, false);
   mSurface->SetVSyncCallbackHandlerLocked(
       surfaceLock,
       [this, self = RefPtr{this}](wl_callback* aCallback, uint32_t aTime,
@@ -1180,7 +1217,9 @@ void NativeLayerWayland::MainThreadMap() {
     // GdkCommitCallback() handler.
     mSurface->AddOpaqueSurfaceHandlerLocked(lock, mRootLayer->GetGdkWindow(),
                                             /* aRegisterCommitHandler */ false);
-    mSurface->SetOpaqueLocked(lock);
+    if (!TracksOpaqueRegion()) {
+      mSurface->SetOpaqueLocked(lock);
+    }
     mNeedsMainThreadUpdate = MainThreadUpdate::None;
   }
 }
@@ -1259,6 +1298,49 @@ void NativeLayerWaylandRender::AttachExternalImage(
   MOZ_CRASH("NativeLayerWaylandRender::AttachExternalImage() not implemented.");
 }
 
+void NativeLayerWaylandRender::PlacementUpdatedLocked(
+    const WaylandSurfaceLock& aProofOfLock, const gfx::Matrix& aTransform,
+    const IntRect& aRect) {
+  if (gl()) {
+    return;
+  }
+
+  Maybe<gfx::RoundedRect> clip;
+  if (mRoundedClipRect && !mRoundedClipRect->corners.IsEmpty()) {
+    clip = mRoundedClipRect;
+    clip->rect = aTransform.Inverse().TransformBounds(clip->rect);
+    for (auto& radius : clip->corners.radii) {
+      radius.width /= std::abs(aTransform._11);
+      radius.height /= std::abs(aTransform._22);
+    }
+  }
+  if (mSurfaceHandler.SetRoundedClip(clip)) {
+    mState.mMutatedFrontBuffer = true;
+  }
+
+  if (!mIsOpaque) {
+    return;
+  }
+  IntRegion opaque(IntRect(0, 0, INT32_MAX, INT32_MAX));
+  if (clip) {
+    const UnknownScaleFactor scale(
+        mSurface->HasCoordinatesScaleLocked(aProofOfLock) ? 1.0 : mScale);
+    IntRegion corners =
+        NativeLayerWaylandSurfaceHandler::CornerRegion(mRoundedClipRect);
+    for (auto iter = corners.RectIter(); !iter.Done(); iter.Next()) {
+      IntRect r = gfx::RoundedOut(Rect(iter.Get()) / scale);
+      r = r.Intersect(aRect);
+      if (!r.IsEmpty()) {
+        opaque.SubOut(r - aRect.TopLeft());
+      }
+    }
+  }
+  if (!mOpaqueRegion.IsEqual(opaque)) {
+    mSurface->SetOpaqueRegionNowLocked(aProofOfLock, opaque);
+    mOpaqueRegion = std::move(opaque);
+  }
+}
+
 bool NativeLayerWaylandRender::IsFrontBufferChanged() {
   return mState.mMutatedFrontBuffer && mSurfaceHandler.IsFrontBufferChanged();
 }
@@ -1297,15 +1379,18 @@ bool NativeLayerWaylandRender::CommitFrontBufferToScreenLocked(
     const WaylandSurfaceLock& aProofOfLock) {
   LOG("NativeLayerWaylandRender::CommitFrontBufferToScreenLocked()");
   if (mState.mMutatedVisibility) {
-    mSurface->InvalidateLocked(aProofOfLock);
+    mSurface->InvalidateRegionLocked(aProofOfLock,
+                                     mSurfaceHandler.DisplayRect());
   } else {
     mSurface->InvalidateRegionLocked(aProofOfLock,
                                      mSurfaceHandler.DirtyRegion());
   }
 
-  bool success = mSurfaceHandler.CommitFrontBufferToScreenLocked(&aProofOfLock);
+  if (!mSurfaceHandler.CommitFrontBufferToScreenLocked(&aProofOfLock)) {
+    return false;
+  }
   mSurface->AttachLocked(aProofOfLock, mSurfaceHandler.FrontBuffer());
-  return success;
+  return true;
 }
 
 void NativeLayerWaylandRender::NotifySurfaceReady() {

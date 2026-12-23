@@ -492,7 +492,9 @@ BufferTextureHost::BufferTextureHost(const BufferDescriptor& aDesc,
 
   mUseExternalTextures = false;
 #ifdef MOZ_WAYLAND
-  if (widget::GdkIsWaylandDisplay() && gfx::gfxVars::UseWebRenderCompositor()) {
+  // Direct composition needs dmabuf, which software WebRender doesn't set up.
+  if (widget::GdkIsWaylandDisplay() && gfx::gfxVars::UseWebRenderCompositor() &&
+      !gfx::gfxVars::UseSoftwareWebRender()) {
     RefPtr<SHMBufSurface> surface = SHMBufSurface::Create(nullptr, aDesc);
     mUseExternalTextures = surface->SupportsDirectComposition();
   }

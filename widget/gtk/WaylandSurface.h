@@ -218,6 +218,10 @@ class WaylandSurface final {
   void SetOpaqueRegion(const gfx::IntRegion& aRegion);
   void SetOpaqueRegionLocked(const WaylandSurfaceLock& aProofOfLock,
                              const gfx::IntRegion& aRegion);
+  // Set the region (in surface coordinates) with the next commit, without
+  // waiting for a frame callback.
+  void SetOpaqueRegionNowLocked(const WaylandSurfaceLock& aProofOfLock,
+                                const gfx::IntRegion& aRegion);
   void SetOpaqueLocked(const WaylandSurfaceLock& aProofOfLock);
   void ClearOpaqueRegionLocked(const WaylandSurfaceLock& aProofOfLock);
   void OpaqueCallbackHandler();

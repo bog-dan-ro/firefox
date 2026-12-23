@@ -4,8 +4,10 @@
 #include "mozilla/layers/SurfacePoolWayland.h"
 
 #include "GLBlitHelper.h"
+#include "mozilla/gfx/2D.h"
 #include "mozilla/gfx/DataSurfaceHelpers.h"
 #include "mozilla/webrender/RenderThread.h"
+#include "mozilla/widget/nsWaylandDisplay.h"
 #include "nsXULAppAPI.h"
 
 #ifdef MOZ_LOGGING
@@ -178,8 +180,78 @@ void SurfacePoolWayland::ReturnBufferToPool(
       (int)mAvailableEntries.Length());
 }
 
+RefPtr<WaylandBuffer> SurfacePoolWayland::ObtainShmBuffer(
+    const IntSize& aSize, int32_t aFOURCCFormat) {
+  {
+    MutexAutoLock lock(mMutex);
+    for (size_t i = mShmBuffers.Length(); i > 0; i--) {
+      RefPtr<WaylandBuffer>& buffer = mShmBuffers[i - 1];
+      if (buffer->GetSize().ToUnknownSize() == aSize &&
+          buffer->GetSurface()->GetFOURCCFormat() == aFOURCCFormat) {
+        RefPtr<WaylandBuffer> result = std::move(buffer);
+        mShmBuffers.RemoveElementAt(i - 1);
+        return result;
+      }
+    }
+  }
+  return WaylandBuffer::CreateSHMWithFourCC(
+      LayoutDeviceIntSize::FromUnknownSize(aSize), aFOURCCFormat);
+}
+
+void SurfacePoolWayland::ReturnShmBuffers(
+    nsTArray<RefPtr<WaylandBuffer>>&& aBuffers) {
+  if (aBuffers.IsEmpty() || !widget::WaylandDisplayGet()) {
+    return;
+  }
+
+  struct PendingBuffers {
+    RefPtr<SurfacePoolWayland> mPool;
+    nsTArray<RefPtr<WaylandBuffer>> mBuffers;
+  };
+  static const struct wl_callback_listener listener{
+      [](void* aData, struct wl_callback* aCallback, uint32_t aTime) {
+        UniquePtr<PendingBuffers> pending(static_cast<PendingBuffers*>(aData));
+        wl_callback_destroy(aCallback);
+        MutexAutoLock lock(pending->mPool->mMutex);
+        pending->mPool->mShmBuffers.AppendElements(
+            std::move(pending->mBuffers));
+      }};
+  wl_callback_add_listener(
+      wl_display_sync(widget::WaylandDisplayGetWLDisplay()), &listener,
+      new PendingBuffers{this, std::move(aBuffers)});
+}
+
+RefPtr<gfx::DrawTarget> SurfacePoolWayland::ObtainDrawTarget(
+    const IntSize& aSize) {
+  {
+    MutexAutoLock lock(mMutex);
+    for (size_t i = mDrawTargets.Length(); i > 0; i--) {
+      if (mDrawTargets[i - 1]->GetSize() == aSize) {
+        RefPtr<gfx::DrawTarget> result = std::move(mDrawTargets[i - 1]);
+        mDrawTargets.RemoveElementAt(i - 1);
+        return result;
+      }
+    }
+  }
+  return gfx::Factory::CreateDrawTarget(gfx::BackendType::SKIA, aSize,
+                                        gfx::SurfaceFormat::B8G8R8A8);
+}
+
+void SurfacePoolWayland::ReturnDrawTarget(
+    RefPtr<gfx::DrawTarget>&& aDrawTarget) {
+  MutexAutoLock lock(mMutex);
+  mDrawTargets.AppendElement(std::move(aDrawTarget));
+}
+
 void SurfacePoolWayland::EnforcePoolSizeLimit() {
   MutexAutoLock lock(mMutex);
+
+  if (mShmBuffers.Length() > mPoolSizeLimit) {
+    mShmBuffers.RemoveElementsAt(0, mShmBuffers.Length() - mPoolSizeLimit);
+  }
+  if (mDrawTargets.Length() > mPoolSizeLimit) {
+    mDrawTargets.RemoveElementsAt(0, mDrawTargets.Length() - mPoolSizeLimit);
+  }
 
   // Enforce the pool size limit, removing least-recently-used entries as
   // necessary.

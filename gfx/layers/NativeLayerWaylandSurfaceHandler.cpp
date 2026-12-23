@@ -4,12 +4,19 @@
 
 #include "mozilla/layers/NativeLayerWaylandSurfaceHandler.h"
 
+#include <libdrm/drm_fourcc.h>
+
+#include <algorithm>
+#include <cmath>
+
 #include "GLBlitHelper.h"
 #include "GLContext.h"
 #include "mozilla/gfx/2D.h"
 #include "mozilla/gfx/DataSurfaceHelpers.h"
 #include "mozilla/gfx/Logging.h"
+#include "mozilla/gfx/Swizzle.h"
 #include "mozilla/webrender/RenderThread.h"
+#include "mozilla/widget/nsWaylandDisplay.h"
 #include "nsRegion.h"
 
 namespace mozilla {
@@ -33,11 +40,26 @@ NativeLayerWaylandSurfaceHandler::NativeLayerWaylandSurfaceHandler(
                      "Need a non-null surface pool handle.");
 }
 
+NativeLayerWaylandSurfaceHandler::~NativeLayerWaylandSurfaceHandler() {
+  if (mDrawBuffer) {
+    mSurfacePoolHandle->ReturnDrawTarget(std::move(mDrawBuffer));
+  }
+}
+
 RefPtr<DrawTarget> NativeLayerWaylandSurfaceHandler::NextSurfaceAsDrawTarget(
     const widget::WaylandSurfaceLock* aProofOfLock, const IntRect& aDisplayRect,
     const IntRegion& aUpdateRegion, BackendType aBackendType,
     RefPtr<widget::DRMFormat> aDRMFormat) {
   mDisplayRect = aDisplayRect;
+
+  if (aProofOfLock && !mSurfacePoolHandle->gl()) {
+    if (!mDrawBuffer) {
+      mDrawBuffer = mSurfacePoolHandle->ObtainDrawTarget(mSize);
+    }
+    // The layer may be painted several times before it's committed.
+    mDirtyRegion.OrWith(aUpdateRegion);
+    return mDrawBuffer;
+  }
   mDirtyRegion = aUpdateRegion;
 
   MOZ_DIAGNOSTIC_ASSERT(!mInProgressBuffer);
@@ -169,6 +191,10 @@ void NativeLayerWaylandSurfaceHandler::ReadBackFrontBuffer(
 
 bool NativeLayerWaylandSurfaceHandler::CommitFrontBufferToScreenLocked(
     const widget::WaylandSurfaceLock* aProofOfLock) {
+  if (mDrawBuffer) {
+    return CommitDrawBuffer(aProofOfLock);
+  }
+
   // Don't operate over hidden layers
   mDirtyRegion.SetEmpty();
 
@@ -179,8 +205,166 @@ bool NativeLayerWaylandSurfaceHandler::CommitFrontBufferToScreenLocked(
   return true;
 }
 
+static constexpr Corner kCorners[] = {eCornerTopLeft, eCornerTopRight,
+                                      eCornerBottomRight, eCornerBottomLeft};
+
+static gfx::Rect CornerRect(const gfx::RoundedRect& aClip, Corner aCorner) {
+  const gfx::Size radius = aClip.corners.radii[aCorner];
+  const bool right =
+      aCorner == eCornerTopRight || aCorner == eCornerBottomRight;
+  const bool bottom =
+      aCorner == eCornerBottomLeft || aCorner == eCornerBottomRight;
+  return gfx::Rect(right ? aClip.rect.XMost() - radius.width : aClip.rect.x,
+                   bottom ? aClip.rect.YMost() - radius.height : aClip.rect.y,
+                   radius.width, radius.height);
+}
+
+/* static */
+IntRegion NativeLayerWaylandSurfaceHandler::CornerRegion(
+    const Maybe<gfx::RoundedRect>& aClip) {
+  IntRegion region;
+  if (aClip) {
+    for (Corner corner : kCorners) {
+      region.OrWith(gfx::RoundedOut(CornerRect(*aClip, corner)));
+    }
+  }
+  return region;
+}
+
+// Multiplies the premultiplied 32bit pixels of aRegion with the coverage of the
+// rounded corners.
+static void ApplyRoundedClip(uint8_t* aData, int32_t aStride,
+                             const IntRegion& aRegion,
+                             const gfx::RoundedRect& aClip) {
+  for (Corner corner : kCorners) {
+    const gfx::Size radius = aClip.corners.radii[corner];
+    if (radius.IsEmpty()) {
+      continue;
+    }
+    const gfx::Rect cornerRect = CornerRect(aClip, corner);
+    const bool right =
+        corner == eCornerTopRight || corner == eCornerBottomRight;
+    const bool bottom =
+        corner == eCornerBottomLeft || corner == eCornerBottomRight;
+    const gfx::Point center(right ? cornerRect.x : cornerRect.XMost(),
+                            bottom ? cornerRect.y : cornerRect.YMost());
+    IntRegion region;
+    region.And(aRegion, gfx::RoundedOut(cornerRect));
+    for (auto iter = region.RectIter(); !iter.Done(); iter.Next()) {
+      const IntRect r = iter.Get();
+      for (int32_t y = r.y; y < r.YMost(); y++) {
+        uint8_t* pixel = aData + y * aStride + r.x * 4;
+        for (int32_t x = r.x; x < r.XMost(); x++, pixel += 4) {
+          // Approximated distance to the ellipse, exact for circles.
+          const float dx = (x + 0.5f - center.x) / radius.width;
+          const float dy = (y + 0.5f - center.y) / radius.height;
+          const float length = std::hypot(dx, dy);
+          const float gradient =
+              std::hypot(dx / radius.width, dy / radius.height);
+          if (gradient == 0.0f) {
+            continue;
+          }
+          const float coverage = 0.5f - length * (length - 1.0f) / gradient;
+          if (coverage >= 1.0f) {
+            continue;
+          }
+          const uint32_t alpha =
+              static_cast<uint32_t>(std::max(coverage, 0.0f) * 255.0f + 0.5f);
+          for (int i = 0; i < 4; i++) {
+            pixel[i] = (pixel[i] * alpha + 127) / 255;
+          }
+        }
+      }
+    }
+  }
+}
+
+bool NativeLayerWaylandSurfaceHandler::SetRoundedClip(
+    const Maybe<gfx::RoundedRect>& aClip) {
+  if (aClip == mRoundedClip) {
+    return false;
+  }
+  IntRegion changed;
+  changed.Or(CornerRegion(mRoundedClip), CornerRegion(aClip));
+  changed.AndWith(IntRect({}, mSize));
+  mRoundedClip = aClip;
+  if (changed.IsEmpty()) {
+    return false;
+  }
+  mDirtyRegion.OrWith(changed);
+  return true;
+}
+
+bool NativeLayerWaylandSurfaceHandler::CommitDrawBuffer(
+    const widget::WaylandSurfaceLock* aProofOfLock) {
+  for (auto& entry : mShmBuffers) {
+    entry.mStaleRegion.OrWith(mDirtyRegion);
+  }
+  mDirtyRegion.SetEmpty();
+
+  const bool swizzle = widget::WaylandDisplayGet()->UseShmABGR8888();
+  ShmBuffer* target = nullptr;
+  uint64_t targetArea = 0;
+  for (auto& entry : mShmBuffers) {
+    IntRegion stale;
+    stale.And(entry.mStaleRegion, mDisplayRect);
+    const uint64_t area = stale.Area();
+    const bool free =
+        !SurfacePoolHandleWayland::IsBufferInUse(entry.mBuffer, aProofOfLock);
+    // The front buffer can be attached again while the compositor reads it,
+    // but it can't be written to.
+    if ((free || (!area && entry.mBuffer == mFrontBuffer)) &&
+        (!target || area < targetArea)) {
+      target = &entry;
+      targetArea = area;
+    }
+  }
+  if (!target) {
+    RefPtr<widget::WaylandBuffer> buffer = mSurfacePoolHandle->ObtainShmBuffer(
+        mSize, swizzle ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_ARGB8888);
+    if (!buffer || !buffer->GetImageData()) {
+      gfxCriticalError() << "Failed to obtain buffer";
+      return false;
+    }
+    target = mShmBuffers.AppendElement(
+        ShmBuffer{std::move(buffer), IntRegion(IntRect({}, mSize))});
+  }
+
+  IntRegion copyRegion;
+  copyRegion.And(target->mStaleRegion, mDisplayRect);
+  if (!copyRegion.IsEmpty()) {
+    uint8_t* src = nullptr;
+    IntSize size;
+    int32_t srcStride = 0;
+    SurfaceFormat format = SurfaceFormat::UNKNOWN;
+    if (!mDrawBuffer->LockBits(&src, &size, &srcStride, &format)) {
+      return false;
+    }
+    auto* dst = static_cast<uint8_t*>(target->mBuffer->GetImageData());
+    const int32_t dstStride = mSize.width * 4;
+    for (auto iter = copyRegion.RectIter(); !iter.Done(); iter.Next()) {
+      const IntRect r = iter.Get();
+      gfx::SwizzleData(src + r.y * srcStride + r.x * 4, srcStride, format,
+                       dst + r.y * dstStride + r.x * 4, dstStride,
+                       swizzle ? SurfaceFormat::R8G8B8A8 : format, r.Size());
+    }
+    if (mRoundedClip) {
+      ApplyRoundedClip(dst, dstStride, copyRegion, *mRoundedClip);
+    }
+    mDrawBuffer->ReleaseBits(src);
+    target->mStaleRegion.SubOut(copyRegion);
+  }
+
+  mFrontBuffer = target->mBuffer;
+  return true;
+}
+
 void NativeLayerWaylandSurfaceHandler::NotifySurfaceReady(
     const widget::WaylandSurfaceLock* aProofOfLock) {
+  if (mDrawBuffer) {
+    mDrawBufferReady = true;
+    return;
+  }
   // NotifySurfaceReady() may be called even if NextSurfaceAsDrawTarget() fails.
   if (!mInProgressBuffer) {
     return;
@@ -228,6 +412,23 @@ gl::GLContext* NativeLayerWaylandSurfaceHandler::gl() {
 
 void NativeLayerWaylandSurfaceHandler::DiscardBackbuffersLocked(
     const widget::WaylandSurfaceLock* aProofOfLock, bool aForce) {
+  if (mDrawBuffer) {
+    nsTArray<RefPtr<widget::WaylandBuffer>> unused;
+    mShmBuffers.RemoveElementsBy([&](ShmBuffer& aEntry) {
+      if (!aForce && (aEntry.mBuffer == mFrontBuffer ||
+                      SurfacePoolHandleWayland::IsBufferInUse(aEntry.mBuffer,
+                                                              aProofOfLock))) {
+        return false;
+      }
+      unused.AppendElement(std::move(aEntry.mBuffer));
+      return true;
+    });
+    mSurfacePoolHandle->ReturnShmBuffers(std::move(unused));
+    if (aForce) {
+      mFrontBuffer = nullptr;
+    }
+    return;
+  }
   if (mInProgressBuffer && (!SurfacePoolHandleWayland::IsBufferInUse(
                                 mInProgressBuffer, aProofOfLock) ||
                             aForce)) {

@@ -750,6 +750,20 @@ void WaylandSurface::SetOpaqueRegionLocked(
   SetOpaqueCallbackLocked(aProofOfLock);
 }
 
+void WaylandSurface::SetOpaqueRegionNowLocked(
+    const WaylandSurfaceLock& aProofOfLock, const gfx::IntRegion& aRegion) {
+  MOZ_DIAGNOSTIC_ASSERT(&aProofOfLock == mSurfaceLock);
+  ClearOpaqueCallbackLocked(aProofOfLock);
+  WUniquePtr<wl_region> region(
+      wl_compositor_create_region(WaylandDisplayGet()->GetCompositor()));
+  for (auto iter = aRegion.RectIter(); !iter.Done(); iter.Next()) {
+    const gfx::IntRect rect = iter.Get();
+    wl_region_add(region.get(), rect.x, rect.y, rect.width, rect.height);
+  }
+  wl_surface_set_opaque_region(mSurface.get(), region.get());
+  mSurfaceNeedsCommit = true;
+}
+
 void WaylandSurface::SetOpaqueRegion(const gfx::IntRegion& aRegion) {
   WaylandSurfaceLock lock(this);
   SetOpaqueRegionLocked(lock, aRegion);

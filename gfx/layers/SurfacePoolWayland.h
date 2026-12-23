@@ -36,6 +36,11 @@ class SurfacePoolWayland final : public SurfacePool {
       RefPtr<widget::DRMFormat> aFormat);
   void ReturnBufferToPool(const widget::WaylandSurfaceLock* aWaylandSurfaceLock,
                           const RefPtr<widget::WaylandBuffer>& aBuffer);
+  RefPtr<widget::WaylandBuffer> ObtainShmBuffer(const gfx::IntSize& aSize,
+                                                int32_t aFOURCCFormat);
+  void ReturnShmBuffers(nsTArray<RefPtr<widget::WaylandBuffer>>&& aBuffers);
+  RefPtr<gfx::DrawTarget> ObtainDrawTarget(const gfx::IntSize& aSize);
+  void ReturnDrawTarget(RefPtr<gfx::DrawTarget>&& aDrawTarget);
   void EnforcePoolSizeLimit();
   void CollectPendingSurfaces();
   Maybe<GLuint> GetFramebufferForBuffer(
@@ -87,6 +92,11 @@ class SurfacePoolWayland final : public SurfacePool {
   // Stores entries which are available for recycling. These entries are not
   // in use by a NativeLayerWayland or by the window server.
   nsTArray<SurfacePoolEntry> mAvailableEntries;
+
+  // Used without GL. The buffers and draw targets of removed layers which can
+  // be used by any other layer, it saves the page faults of new memory.
+  nsTArray<RefPtr<widget::WaylandBuffer>> mShmBuffers;
+  nsTArray<RefPtr<gfx::DrawTarget>> mDrawTargets;
   size_t mPoolSizeLimit;
 
   template <typename F>
@@ -119,6 +129,25 @@ class SurfacePoolHandleWayland final : public SurfacePoolHandle {
                           const RefPtr<widget::WaylandBuffer>& aBuffer);
   Maybe<GLuint> GetFramebufferForBuffer(
       const RefPtr<widget::WaylandBuffer>& aBuffer, bool aNeedsDepthBuffer);
+
+  // Buffers and draw targets for layers which are painted without GL. The
+  // content of recycled ones is undefined.
+  RefPtr<widget::WaylandBuffer> ObtainShmBuffer(const gfx::IntSize& aSize,
+                                                int32_t aFOURCCFormat) {
+    return mPool->ObtainShmBuffer(aSize, aFOURCCFormat);
+  }
+  // The buffers are recycled when the Wayland compositor has handled all
+  // requests sent so far, which have to remove them from their surfaces.
+  void ReturnShmBuffers(nsTArray<RefPtr<widget::WaylandBuffer>>&& aBuffers) {
+    mPool->ReturnShmBuffers(std::move(aBuffers));
+  }
+  RefPtr<gfx::DrawTarget> ObtainDrawTarget(const gfx::IntSize& aSize) {
+    return mPool->ObtainDrawTarget(aSize);
+  }
+  void ReturnDrawTarget(RefPtr<gfx::DrawTarget>&& aDrawTarget) {
+    mPool->ReturnDrawTarget(std::move(aDrawTarget));
+  }
+
   const auto& gl() { return mGL; }
 
   // Returns true if aBuffer is still used by the Wayland compositor, or by

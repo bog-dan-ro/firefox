@@ -214,6 +214,9 @@ class RenderCompositorNativeSWGL : public RenderCompositorNative {
 
   bool MakeCurrent() override;
 
+  // Native layers can only present external images from dmabuf.
+  bool SupportsExternalBufferTextures() const override { return false; }
+
   void CancelFrame() override;
 
   layers::WebRenderBackend BackendType() const override {
